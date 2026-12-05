@@ -1,15 +1,16 @@
 """Review selected transactions sharing an exact merchant name."""
 from __future__ import annotations
 
+from PyQt6 import sip
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+from PyQt6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox,
                              QHeaderView, QLabel, QMessageBox, QPushButton,
                              QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from ..categorize import BUSINESS_CATEGORY
 from ..category_review import matching_merchant_transactions, merchant_rule_transactions
 from ..util import fmt_day, fmt_money
-from .widgets import FlowLayout, hint
+from .widgets import BoundedComboBox, FlowLayout, hint
 
 _UNKNOWN = {'Misc', 'Other income', ''}
 _FIELDS = ['account_id', 'date', 'description', 'amount', 'category',
@@ -40,7 +41,7 @@ class MerchantReviewDialog(QDialog):
             'Check individual rows when personal and business purchases share a name.'))
         row = FlowLayout(spacing=8)
         label = QLabel('Category for checked entries')
-        self.category = QComboBox()
+        self.category = BoundedComboBox()
         self.category.setAccessibleName(label.text())
         label.setBuddy(self.category)
         self.category.addItem('Choose category…', '')
@@ -96,6 +97,13 @@ class MerchantReviewDialog(QDialog):
         layout.addWidget(buttons)
         self.category.currentIndexChanged.connect(self._update_pending)
         self._reload()
+
+    def done(self, result: int) -> None:
+        if hasattr(self, 'category') and not sip.isdeleted(self.category):
+            view = self.category.view()
+            if view is not None and not sip.isdeleted(view) and view.isVisible():
+                self.category.hidePopup()
+        super().done(result)
 
     def _reload(self):
         self._loading = True

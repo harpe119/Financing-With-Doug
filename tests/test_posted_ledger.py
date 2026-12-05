@@ -58,6 +58,28 @@ class PostedLedgerTests(unittest.TestCase):
         self.store.add_transactions(df)
         return self.store.transactions()
 
+    def test_csv_reference_for_bank_feed_cutover(self):
+        account = self.store.add_account(
+            Account('Pilot checking', AccountType.CHECKING, 1000, date(2026, 9, 1)))
+        purchase = self.row('2026-09-02', '2026-09-02', -40, 'Market')
+        deposit = self.row('2026-09-03', '2026-09-03', 100, 'Deposit')
+        first_statement = self.export([purchase])
+        self.assertEqual(import_csv(self.store, first_statement, account), (1, 0))
+        purchase_id = int(self.store.transactions(account).iloc[0].id)
+        self.store.review_transactions([purchase_id], 'Groceries', remember=False)
+
+        # These two imports establish the reference outcome for a bank feed
+        # covering the same dates as a previously reviewed CSV purchase.
+        overlap = self.export([purchase, deposit], name='overlap.csv')
+        for expected_counts in [(1, 1), (0, 2)]:
+            self.assertEqual(import_csv(self.store, overlap, account), expected_counts)
+            rows = self.store.transactions(account).set_index('id')
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows.loc[purchase_id, 'category'], 'Groceries')
+            self.assertEqual(rows.loc[purchase_id, 'category_reviewed'], 1)
+            closes = account_balance_history(self.store)
+            self.assertEqual(closes.loc['2026-09-03', account], 1060)
+
     def test_supplied_headers_weekend_purchase_moves_cash_on_posting_date(self):
         path=self.export([self.row('2026-09-07','2026-09-05',-1000,'Purchase','p'),
                           self.row('2026-09-07','2026-09-07',1000,'Payroll','i')])

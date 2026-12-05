@@ -161,6 +161,22 @@ def snapshot_history(store: Store, account: Account,
         full = full.where(full.index >= s.index[0], 0.0)
     else:
         full = full.bfill()
+    if account.type == AccountType.LOAN:
+        activity = store.con.execute("""
+            SELECT posted_date,SUM(amount) FROM loan_feed_activity
+            WHERE account_id=? AND pending=0 AND currency='USD' GROUP BY posted_date ORDER BY posted_date
+        """, (account.id,)).fetchall()
+        if activity:
+            # Plaid signs credits to a loan negative. Remove cumulative activity
+            # from each measured balance, interpolate the unexplained difference
+            # (e.g. interest), then put the activity back on its posted date.
+            daily = pd.Series({pd.Timestamp(day): amount for day, amount in activity})
+            days = full.index.union(daily.index).sort_values()
+            flow = daily.reindex(days, fill_value=0.).cumsum()
+            residual = (s - flow.reindex(s.index)).reindex(days).interpolate(method='time').bfill()
+            estimate = (residual + flow).clip(lower=0.)
+            begin = min(s.index.min(), daily.index.min() - pd.Timedelta(days=1))
+            full = full.where(full.index < begin, estimate.reindex(full.index))
     return full.reindex(index)
 
 
@@ -377,6 +393,18 @@ def transaction_balances(store: Store, tx: pd.DataFrame | None = None) -> pd.Dat
     return result
 
 
+def _loan_activity_start(store, accounts, default):
+    loan_ids = {a.id for a in accounts if a.type == AccountType.LOAN}
+    if loan_ids:
+        for local, first in store.con.execute("""
+            SELECT account_id,MIN(posted_date) FROM loan_feed_activity
+            WHERE pending=0 AND currency='USD' GROUP BY account_id
+        """):
+            if local in loan_ids:
+                default = min(default, pd.Timestamp(first) - pd.Timedelta(days=1))
+    return default
+
+
 @cached_read
 def account_balance_history(store: Store, account_ids=None) -> pd.DataFrame:
     """Signed balance per selected account: assets positive, money owed negative.
@@ -397,7 +425,7 @@ def account_balance_history(store: Store, account_ids=None) -> pd.DataFrame:
         if not snapshots.empty:
             starts.append(snapshots.date.min().normalize())
     start = min([today, *starts]) if starts else today - pd.Timedelta(days=90)
-    index = pd.date_range(start, today, freq="D")
+    index = pd.date_range(_loan_activity_start(store, accounts, start), today, freq="D")
     balances = {}
     for account in accounts:
         if account.type.is_cashlike:
@@ -447,7 +475,7 @@ def networth_history(store: Store, account_ids=None) -> pd.DataFrame:
             snapshots = store.snapshots(account.id)
             if not snapshots.empty:
                 start = min(start, snapshots.date.min().normalize())
-    index = pd.date_range(min(start, today), today, freq="D")
+    index = pd.date_range(_loan_activity_start(store, accounts, min(start, today)), today, freq="D")
     cash = pd.Series(0.0, index=index)
     invest = pd.Series(0.0, index=index)
     debt = pd.Series(0.0, index=index)

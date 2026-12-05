@@ -40,6 +40,7 @@
 #endif
 
 [Setup]
+ChangesAssociations=yes
 AppId={{8F3C21D6-4A57-4F1E-9C0B-6D2E7A9B4E11}
 AppName={#AppName}
 AppVersion={#AppVersion}
@@ -79,6 +80,11 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; \
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Registry]
+Root: HKA; Subkey: "Software\Classes\.fwdinvite\OpenWithProgids"; ValueType: string; ValueName: "FinancingWithDoug.Invitation"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\FinancingWithDoug.Invitation"; ValueType: string; ValueData: "FWD Bank Invitation"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\FinancingWithDoug.Invitation\shell\open\command"; ValueType: string; ValueData: """{app}\{#ExeName}"" --family-invitation ""%1"""
 
 [Icons]
 Name: "{group}\{#AppName}";           Filename: "{app}\{#ExeName}"

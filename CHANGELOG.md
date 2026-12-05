@@ -6,6 +6,14 @@ intended to hand to someone else. The running version is shown in the app
 header and under **Help → About**, so a downloaded copy always identifies
 itself.
 
+## 2.0.0 — automatic bank syncing, loan activity tracking, and category dropdown stability
+
+- **Plaid bank syncing (`finfore/bank_feed.py`, `finfore/ui/bank_pilot.py`, `finfore/ui/bank_review.py`, `scripts/plaid_*.py`).** Adds cursor-based transaction sync, CSV overlap matching and review staging (**File → Review bank changes…**), undoable review decisions, login renewal, and account mapping for USD checking, savings, CD, money market, credit card, and loan accounts.
+- **Direct per-computer family setup (`.fwdinvite`, `scripts/plaid_direct.py`).** Windows installer registers `.fwdinvite` files; opening a direct setup file encrypts credentials and exchanged bank tokens per OS user (Windows DPAPI on Windows, owner-only Fernet on POSIX). Sandbox setup opens a separate test ledger; Production setup syncs directly into the normal ledger on launch and every 30 minutes. Also supports invitation-only family host testing (`scripts/plaid_family.py`) and Windows snapshots of an existing WSL bank ledger (`scripts/plaid_windows.py`).
+- **Loan balance and activity history (`finfore/history.py`, `finfore/ui/dashboard.py`).** Applies posted USD loan activity on its posted date, spreads remaining balance deltas between recorded observations, and marks posted loan activity on the Dashboard chart.
+- **Category dropdown bounds and crash fixes (`finfore/ui/theme.py`, `finfore/ui/widgets.py`, `finfore/ui/transactions.py`, `finfore/ui/review_dialog.py`, `finfore/ui/merchant_review.py`, `finfore/ui/input_behavior.py`, `run.py`).** Switches combo popups to scrollable lists (`combobox-popup: 0`) clamped inside window/screen bounds (`BoundedComboBox`), reuses live row editors across categorization refreshes, hardens global event-filter teardown, and disposes of `MainWindow` cleanly before `QApplication` exit.
+- **Adaptive window sizing (`finfore/ui/main_window.py`).** Sizes initial and minimum window dimensions against the screen's available work area and compacts the sidebar on narrower widths.
+
 ## 1.22.0 — five places, a first day that leads, and a light theme
 
 The navigation reorganisation and a series of design passes (distill, clarify,

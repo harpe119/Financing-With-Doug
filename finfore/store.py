@@ -111,6 +111,38 @@ CREATE TABLE IF NOT EXISTS transactions (
     category TEXT NOT NULL DEFAULT 'Misc',
     import_hash TEXT NOT NULL UNIQUE
 );
+CREATE TABLE IF NOT EXISTS bank_items (
+    item TEXT PRIMARY KEY,
+    cursor TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS bank_accounts (
+    item TEXT NOT NULL REFERENCES bank_items(item) ON DELETE CASCADE,
+    remote TEXT NOT NULL,
+    local INTEGER NOT NULL UNIQUE REFERENCES accounts(id) ON DELETE CASCADE,
+    PRIMARY KEY(item, remote)
+);
+CREATE TABLE IF NOT EXISTS loan_feed_cursor (
+    item TEXT NOT NULL, remote TEXT NOT NULL, cursor TEXT NOT NULL,
+    PRIMARY KEY(item, remote),
+    FOREIGN KEY(item,remote) REFERENCES bank_accounts(item,remote) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS loan_feed_activity (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    transaction_id TEXT NOT NULL, posted_date TEXT NOT NULL, description TEXT NOT NULL,
+    amount REAL NOT NULL, currency TEXT, pending INTEGER NOT NULL,
+    PRIMARY KEY(account_id,transaction_id)
+);
+CREATE TABLE IF NOT EXISTS bank_entries (
+    item TEXT NOT NULL,
+    remote_account TEXT NOT NULL,
+    remote_id TEXT NOT NULL,
+    local_id INTEGER UNIQUE REFERENCES transactions(id) ON DELETE SET NULL,
+    origin TEXT NOT NULL,
+    status TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    PRIMARY KEY(item, remote_id),
+    FOREIGN KEY(item, remote_account) REFERENCES bank_accounts(item, remote) ON DELETE CASCADE
+);
 CREATE INDEX IF NOT EXISTS idx_tx_date ON transactions(date);
 CREATE TABLE IF NOT EXISTS business_reimbursements (
     transaction_id INTEGER PRIMARY KEY REFERENCES transactions(id) ON DELETE CASCADE,
@@ -361,7 +393,7 @@ class Store:
 
     # ---------------- accounts ----------------
     @undoable("Add account")
-    def add_account(self, a: Account) -> int:
+    def add_account(self, a: Account, *, _commit: bool = True) -> int:
         cur = self.con.execute(
             """INSERT INTO accounts (name,type,balance,balance_date,apr,annual_return,
                volatility,monthly_contribution,monthly_payment,payment_day,allow_overdraft)
@@ -370,7 +402,8 @@ class Store:
              a.annual_return, a.volatility, a.monthly_contribution,
              a.monthly_payment, a.payment_day, int(a.allow_overdraft)),
         )
-        self.con.commit()
+        if _commit:
+            self.con.commit()
         a.id = cur.lastrowid
         return a.id
 
@@ -475,7 +508,7 @@ class Store:
 
     @undoable("Import balance history")
     def import_snapshots(self, account_id: int,
-                         records: list[tuple[date, float]]) -> tuple[int, int]:
+                         records: list[tuple[date, float]], *, _commit=True) -> tuple[int, int]:
         """Bulk upsert (date, balance) snapshots for an account. Returns
         (added, updated). Advances the account's current balance/date to the
         newest imported snapshot if it is at least as recent as the current
@@ -507,7 +540,8 @@ class Store:
                     self.con.execute(
                         "UPDATE accounts SET balance=?, balance_date=? WHERE id=?",
                         (newest[1], newest[0].isoformat(), account_id))
-        self.con.commit()
+        if _commit:
+            self.con.commit()
         return added, updated
 
     # ---------------- acknowledged ledger warnings ----------------
@@ -707,7 +741,7 @@ class Store:
 
     @undoable("Delete transactions")
     def delete_transactions(self, tx_ids: list[int], note: str = "",
-                            suppress: bool = True) -> int:
+                            suppress: bool = True, *, _commit: bool = True) -> int:
         """Delete rows, optionally remembering them so re-import won't restore.
 
         Suppression is on by default because the only reason to delete a row
@@ -731,7 +765,8 @@ class Store:
                   r["description"], r["amount"]) for r in rows])
         self.con.execute(
             f"DELETE FROM transactions WHERE id IN ({marks})", tx_ids)
-        self.con.commit()
+        if _commit:
+            self.con.commit()
         return len(rows)
 
     def suppressed_transactions(self) -> pd.DataFrame:

@@ -2970,6 +2970,19 @@ def main() -> None:
     if not run_personal_tests().wasSuccessful():
         raise AssertionError("personal finance regressions failed")
 
+    print("Bank-feed import and Sandbox workflow regressions")
+    import unittest
+    import test_bank_feed
+    import test_plaid_direct
+    import test_plaid_family
+    import test_plaid_personal
+    bank_suite = unittest.defaultTestLoader.loadTestsFromModule(test_bank_feed)
+    bank_suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(test_plaid_direct))
+    bank_suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(test_plaid_family))
+    bank_suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(test_plaid_personal.WindowsReuseTests))
+    if not unittest.TextTestRunner().run(bank_suite).wasSuccessful():
+        raise AssertionError("bank-feed regressions failed")
+
     print("CSV overlap and account balance debugging regressions")
     from test_account_debug import run_tests as run_account_debug_tests
     if not run_account_debug_tests().wasSuccessful():

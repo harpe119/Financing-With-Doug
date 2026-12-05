@@ -617,6 +617,7 @@ class DashboardPage(QWidget):
         self.hist_empty.setVisible(not accounts)
         if not accounts:
             self.hist_empty.raise_()
+        self._has_loan_activity = False
         p.clear()
         charts.unlock_view(p)
         if p.plotItem.legend:
@@ -667,6 +668,7 @@ class DashboardPage(QWidget):
                 reg.add("debt", charts.line(p, x, -h["debt"].values, theme.RED,
                                             2.0, "What you owe", dashed="dot"))
                 series.append(("You owe", theme.RED, h["debt"].values))
+                self._mark_loan_activity(accounts, -h["debt"], "debt")
             if pd.notna(last_tx) and (pd.Timestamp.today().normalize()
                                       - last_tx).days > 7:
                 reg.add("dataend", charts.data_end_line(p, last_tx.date()))
@@ -687,6 +689,30 @@ class DashboardPage(QWidget):
         self._update_hist_note()
         self._apply_expanded()
 
+
+    def _mark_loan_activity(self, accounts, balances, key):
+        loan_ids = {a.id for a in accounts if a.type.value == "loan"}
+        if not loan_ids:
+            return
+        rows = self.store.con.execute("""
+            SELECT account_id,posted_date,amount,currency FROM loan_feed_activity
+            WHERE pending=0 ORDER BY posted_date,transaction_id
+        """)
+        dates, values, labels = [], [], []
+        for account_id, day, amount, currency in rows:
+            stamp = pd.Timestamp(day)
+            if account_id in loan_ids and stamp in balances.index:
+                dates.append(stamp)
+                values.append(float(balances.loc[stamp]))
+                labels.append(f"{day} · Loan activity · {amount:,.2f} {currency or ''}")
+        if dates:
+            import pyqtgraph as pg
+            markers = pg.ScatterPlotItem(x=charts.to_ts(pd.DatetimeIndex(dates)), y=values,
+                                         data=labels, symbol="d", size=10, brush=theme.RED,
+                                         hoverable=True, tip=lambda x, y, data: data)
+            self.plot_hist.addItem(markers)
+            self.hist_series.add(key, markers)
+            self._has_loan_activity = True
 
     def _render_account_lines(self, accounts, tx):
         p = self.plot_hist
@@ -719,6 +745,8 @@ class DashboardPage(QWidget):
                 curve.setSymbol("o")
                 curve.setSymbolBrush(color)
             self.hist_series.add(key, curve)
+            if account.type.value == "loan":
+                self._mark_loan_activity([account], frame[account.id], key)
             self._hist_data[key] = values
             entries.append((account.name, color, "dot" if dashed == "dot" else "dash" if dashed else "line"))
             series.append((account.name, color, values))
@@ -1051,11 +1079,13 @@ class DashboardPage(QWidget):
             self.hist_note.setText("Select one or more accounts to show their balance history.")
             self.plot_hist.setAccessibleDescription(self.hist_note.text())
             return
+        marker_note = (" Diamonds mark posted loan activity. Loan balance estimates apply USD activity on its posted date and spread any remaining difference between recorded balances."
+                       if getattr(self, "_has_loan_activity", False) else "")
         if self._history_mode == "accounts":
-            text = ("Each line is one selected account. Investments and loans use dated balance snapshots; "
+            text = ("Each line is one selected account. Investments and loans use dated balances; "
                     "cash accounts use the posted ledger. Negative cash needs review; credit-card debt is below $0. Overview totals include all accounts.")
-            self.hist_note.setText(text)
-            self.plot_hist.setAccessibleDescription(text)
+            self.hist_note.setText(text + marker_note)
+            self.plot_hist.setAccessibleDescription(text + marker_note)
             return
         h = self._chart_h
         if h is None or len(h) < 2:
@@ -1076,8 +1106,8 @@ class DashboardPage(QWidget):
         label = "net worth" if self._selected_account_ids is None else "selected accounts’ net worth"
         text = (f"Over {phrase}, {label} went {word} {fmt_money(abs(d))}: "
                 f"from {fmt_money(start)} to {fmt_money(end)}.")
-        self.hist_note.setText(text)
-        self.plot_hist.setAccessibleDescription(text)
+        self.hist_note.setText(text + marker_note)
+        self.plot_hist.setAccessibleDescription(text + marker_note)
 
     def refresh(self) -> None:
         store = self.store

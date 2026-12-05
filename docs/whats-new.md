@@ -9,6 +9,13 @@ available, so it's worth keeping them readable.
 
 ---
 
+## 2.0.0 — automatic bank syncing, loan activity tracking, and steadier category menus
+
+- **Automatic bank syncing via a private setup file.** If you receive a private `.fwdinvite` setup file, install this update and double-click the file. Confirm the prompt, then choose **Connect a bank** to sign in through your browser and pick which checking, savings, credit card, or loan accounts to sync. Sandbox test files open a separate test ledger (reopen anytime under **File → Open Sandbox bank test…**); real-bank files sync directly into your normal Doug ledger when Doug opens and every 30 minutes. You can delete the `.fwdinvite` file afterward. Existing CSV imports and reviewed categories are preserved, and any uncertain matches or bank corrections wait for your review under **File → Review bank changes…**.
+- **Loan balances and activity on Dashboard.** Connected loan accounts record bank-reported principal balances and mark posted loan activity directly on the Dashboard history chart.
+- **Steadier category dropdowns and window fit.** Category menus now scroll cleanly within the window instead of spilling off-screen, categorizing uncategorized transactions no longer crashes the app, and the main window fits more comfortably on smaller screens.
+- **WSL linked bank ledger on Windows.** If you already run the real-bank pilot in WSL on the same PC, choose **File → Open linked bank ledger…** to sync a Windows copy using the existing connection.
+
 ## 1.22.2 — clearer cash forecasts and faster transaction review
 
 - **Cash and net worth on one graph.** On Forecast → Projection, choose

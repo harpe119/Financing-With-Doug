@@ -31,6 +31,9 @@ env/
 *.sqlite3-wal
 *.sqlite3-shm
 
+# A family invitation contains a short-lived pairing credential.
+*.fwdinvite
+
 # Editor / OS
 .vscode/
 .idea/

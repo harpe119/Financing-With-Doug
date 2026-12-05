@@ -1847,6 +1847,118 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(tx.sort_values('date').iloc[0].category, 'Misc')
         dialog.close()
 
+    def test_category_dropdowns_scroll_and_stay_within_window_and_screen(self):
+        from PyQt6.QtCore import QPoint, QRect
+        from PyQt6.QtWidgets import QStyle, QStyleOptionComboBox
+        from finfore.ui import theme
+        from finfore.ui.review_dialog import ReviewUncategorizedDialog
+        previous = self.app.styleSheet()
+        theme.apply(self.app)
+        self.addCleanup(self.app.setStyleSheet, previous)
+        self.add_account()
+        merchants = [
+            "ALPHA SHOP", "BRAVO MARKET", "CHARLIE GOODS", "DELTA SUPPLY",
+            "ECHO COFFEE", "FOXTROT BAKERY", "GOLF HARDWARE", "HOTEL BOOKS",
+            "INDIA STUDIO", "JULIET GARDEN", "KILO PHARMACY", "LIMA DINER",
+            "MIKE GARAGE", "NOVEMBER FLORAL", "OSCAR CLEANERS",
+        ]
+        self.win.store.add_transactions(pd.DataFrame([
+            dict(account_id=1, date=date.today() - timedelta(days=i),
+                 description=name, amount=-25.0 - i, category="Misc",
+                 import_hash=f"bounds-{i}")
+            for i, name in enumerate(merchants)]))
+        self.win.resize(780, 620)
+        self.win.show()
+        self.win.show_attention()
+        self.app.processEvents()
+        page = self.win.current_page()
+        avail = self.app.primaryScreen().availableGeometry()
+        win_rect = QRect(self.win.mapToGlobal(QPoint(0, 0)), self.win.size())
+
+        # Comboboxes must use a scrollable list view rather than an unbounded menu.
+        box0 = page.table.cellWidget(0, page.CAT_COL)
+        opt = QStyleOptionComboBox()
+        box0.initStyleOption(opt)
+        self.assertEqual(box0.style().styleHint(QStyle.StyleHint.SH_ComboBox_Popup, opt, box0), 0)
+
+        # Inline category pickers at the top and lower rows stay inside window and screen.
+        for row in (0, 6):
+            page.table.scrollToItem(page.table.item(row, 0))
+            self.app.processEvents()
+            box = page.table.cellWidget(row, page.CAT_COL)
+            box.showPopup()
+            self.app.processEvents()
+            popup = box.view().window()
+            self.assertTrue(avail.contains(popup.geometry()), f"Row {row} spilled off screen: {popup.geometry()}")
+            self.assertTrue(win_rect.contains(popup.geometry()), f"Row {row} spilled outside window: {popup.geometry()}")
+            self.assertTrue(box.view().verticalScrollBar().isVisible())
+            box.hidePopup()
+            self.app.processEvents()
+
+        # Bottom bulk category selector flips cleanly above rather than spilling below.
+        page.table.selectRow(0)
+        self.app.processEvents()
+        page.set_cat.showPopup()
+        self.app.processEvents()
+        set_cat_geom = page.set_cat.view().window().geometry()
+        self.assertTrue(avail.contains(set_cat_geom))
+        self.assertTrue(win_rect.contains(set_cat_geom))
+        page.set_cat.hidePopup()
+
+        # Review uncategorized dialog dropdowns stay inside screen and window bounds.
+        dialog = ReviewUncategorizedDialog(self.win.store, page._cats, self.win)
+        dialog.resize(760, 560)
+        dialog.show()
+        self.app.processEvents()
+        dlg_rect = QRect(dialog.mapToGlobal(QPoint(0, 0)), dialog.size())
+        for row in (0, 5):
+            dialog.table.scrollToItem(dialog.table.item(row, 0))
+            self.app.processEvents()
+            box = dialog._boxes[row]
+            box.showPopup()
+            self.app.processEvents()
+            g = box.view().window().geometry()
+            self.assertTrue(avail.contains(g), f"Review row {row} spilled off screen: {g}")
+            self.assertTrue(dlg_rect.contains(g), f"Review row {row} spilled outside dialog: {g}")
+            self.assertTrue(box.view().verticalScrollBar().isVisible())
+            box.hidePopup()
+            self.app.processEvents()
+        dialog.close()
+
+    def test_categorizing_reuses_live_row_pickers_without_destroying_active_combo(self):
+        from finfore.ui.review_dialog import ReviewUncategorizedDialog
+        self.add_account()
+        merchants = [
+            "ALPHA SHOP", "BRAVO MARKET", "CHARLIE GOODS",
+            "DELTA SUPPLY", "ECHO COFFEE", "FOXTROT BAKERY",
+        ]
+        self.win.store.add_transactions(pd.DataFrame([
+            dict(account_id=1, date=date.today() - timedelta(days=i),
+                 description=name, amount=-15.0 - i, category="Misc",
+                 import_hash=f"reuse-{i}")
+            for i, name in enumerate(merchants)]))
+        self.win.show_page("Transactions")
+        page = self.win.current_page()
+        first_box = page.table.cellWidget(0, page.CAT_COL)
+        first_box.setCurrentText("Dining")
+        first_box.textActivated.emit("Dining")
+        QTest.qWait(30)
+        self.assertIs(page.table.cellWidget(0, page.CAT_COL), first_box)
+        self.assertEqual(first_box.currentText(), "Dining")
+
+        # ReviewUncategorizedDialog also reuses surviving row combo boxes across apply.
+        dialog = ReviewUncategorizedDialog(self.win.store, page._cats, self.win)
+        dialog.show()
+        self.app.processEvents()
+        reused_box = dialog._boxes[0]
+        reused_box.setCurrentIndex(reused_box.findText("Groceries"))
+        dialog._apply()
+        self.app.processEvents()
+        self.assertEqual(len(dialog._boxes), 4)
+        self.assertIs(dialog._boxes[0], reused_box)
+        self.assertEqual(reused_box.currentIndex(), 0)
+        dialog.close()
+
     def test_one_undo_reverts_category_and_learned_correction(self):
         self.add_account()
         self.win.store.add_transactions(pd.DataFrame([dict(

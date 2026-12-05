@@ -88,7 +88,7 @@ history — not financial advice.</p>
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, store: Store, real_db_path=None):
+    def __init__(self, store: Store, real_db_path=None, *, bank_pilot=False, personal_bank=False):
         super().__init__()
         install_entry_wheel_guard(QApplication.instance())
         # The palette is chosen before anything is built, so every widget starts
@@ -105,14 +105,18 @@ class MainWindow(QMainWindow):
         self.real_db_path = Path(real_db_path or store.path)
         self.demo_key: str | None = None
         self.setWindowTitle("Financing with Doug")
-        self.resize(1280, 900)
+        # availableGeometry is in logical pixels and excludes the taskbar.
+        work_area = self.screen().availableGeometry()
+        width = max(1, work_area.width() - 24)
+        height = max(1, work_area.height() - 56)
+        self.resize(min(1280, width), min(900, height))
         # An explicit minimum takes precedence over minimumSizeHint, which is
         # what was forcing the window open to ~2100x1200: a QStackedWidget
         # adopts the largest size hint among its pages, and the charts and
         # cards inside add up fast. Without this the window grows every time a
         # page or a chart toggle changes the computed hint, and has to be
         # re-fitted by hand.
-        self.setMinimumSize(980, 620)
+        self.setMinimumSize(min(800, width), min(500, height))
 
         central = QWidget()
         outer = QVBoxLayout(central)
@@ -133,6 +137,7 @@ class MainWindow(QMainWindow):
         from .. import __version__
         ver = QLabel(f"v{__version__}")
         ver.setObjectName("appTag")
+        self.version_label = ver
         self.header_nw = QLabel("")
         self.header_nw.setObjectName("appTag")
 
@@ -328,6 +333,11 @@ class MainWindow(QMainWindow):
         # have to exist by then.
         store.enable_undo()
         self._build_menu()
+        self.bank_pilot = None
+        if bank_pilot:
+            from .bank_pilot import BankPilot
+            self.setWindowTitle("Financing with Doug — Personal bank pilot" if personal_bank else "Financing with Doug — Plaid Sandbox")
+            self.bank_pilot = BankPilot(self, hl, personal=True) if personal_bank else BankPilot(self, hl)
         for tabs in (self.dashboard_tabs, self.accounts_tabs, self.bills_tabs,
                      self.plan_tabs, self.forecast_tabs):
             tabs.currentChanged.connect(
@@ -342,6 +352,14 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self.dashboard_page.focus_first_step)
 
     # ---------------------------------------------------------------
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "nav"):
+            compact = event.size().width() < 1050
+            self.nav.setFixedWidth(138 if compact else 184)
+            self.version_label.setVisible(not compact)
+            self.header_nw.setVisible(not compact)
+
     def _sync_tabs(self) -> None:
         """Show each section's tabs for the current view.
 
@@ -462,7 +480,7 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------
     def _build_menu(self) -> None:
-        m_file = self.menuBar().addMenu("&File")
+        m_file = self.file_menu = self.menuBar().addMenu("&File")
         a_imp = QAction("Import CSV…", self)
         a_imp.triggered.connect(self.open_import)
         m_file.addAction(a_imp)
@@ -705,6 +723,8 @@ class MainWindow(QMainWindow):
         if label is None:
             self.status(f"Nothing left to {direction}.")
             return
+        if self.bank_pilot:
+            self.bank_pilot.update()
         self.refresh_current()
         self.status(f"{verb} “{label}”. "
                     f"{'Ctrl+Shift+Z puts it back.' if direction == 'undo' else ''}")
@@ -808,6 +828,9 @@ class MainWindow(QMainWindow):
         return self.real_db_path.parent / "demos" / f"{key}.db"
 
     def _load_demo(self, key: str, confirm: bool = True) -> None:
+        if self.bank_pilot and self.bank_pilot.process:
+            self.status("Finish the bank operation before opening a demo.")
+            return
         from ..demo import load_demo, profile
         prof = profile(key)
         path = self.demo_db_path(key)
@@ -875,6 +898,8 @@ class MainWindow(QMainWindow):
             old.close()
         except Exception:
             pass
+        if self.bank_pilot:
+            self.bank_pilot.update()
         self.a_back.setEnabled(demo_key is not None)
         self._sync_banner()
         self.refresh_current()

@@ -4,9 +4,11 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation
 from math import isfinite
 
+from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PyQt6.QtGui import QAction, QColor, QFont, QMouseEvent, QPainter, QPen, QValidator
-from PyQt6.QtWidgets import (QCheckBox, QDateEdit, QDialog, QDoubleSpinBox, QFrame,
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit, QDialog,
+                             QDoubleSpinBox, QFrame,
                              QHBoxLayout, QLabel, QLayout, QMenu, QPushButton,
                              QScrollArea, QSizePolicy, QSpinBox, QSplitter, QTextBrowser,
                              QStyle, QStyleOptionButton, QStylePainter,
@@ -981,3 +983,101 @@ def nerd_button(provider, label: str = NERD_LABEL,
     return info_button(label, provider, tooltip)
 
 
+class BoundedComboBox(QComboBox):
+    """A scrollable combo box whose popup stays inside the window and screen.
+
+    Under Fusion on Linux/Wayland, Qt's default menu-style combo popup ignores
+    ``maxVisibleItems`` and cannot see the window's global monitor coordinates,
+    so a long category list can spill off the edge of the screen. Pairing
+    ``combobox-popup: 0`` in the stylesheet with a pre-show geometry clamp keeps
+    the popup compact, scrollable, and on-screen.
+    """
+
+    def __init__(self, parent=None, *, max_visible: int = 10):
+        super().__init__(parent)
+        self.setMaxVisibleItems(max_visible)
+        self._popup_watched = None
+        self._watch_popup()
+
+    def setView(self, item_view) -> None:         # noqa: N802 (Qt override)
+        super().setView(item_view)
+        self._watch_popup()
+
+    def _watch_popup(self) -> None:
+        view = self.view()
+        if view is None:
+            return
+        view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        popup = view.window()
+        if popup is not None and popup is not self._popup_watched:
+            if self._popup_watched is not None and not sip.isdeleted(self._popup_watched):
+                self._popup_watched.removeEventFilter(self)
+            popup.installEventFilter(self)
+            self._popup_watched = popup
+
+    def showPopup(self) -> None:                  # noqa: N802 (Qt override)
+        self._watch_popup()
+        super().showPopup()
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self._popup_watched and not sip.isdeleted(self) and not sip.isdeleted(watched):
+            if event.type() == QEvent.Type.Show:
+                self._constrain_popup(watched)
+            elif event.type() == QEvent.Type.WindowActivate and not watched.isVisible():
+                # A popup that closed before its queued platform WindowActivate
+                # arrived must not leave the backing window deactivated.
+                win = self.window()
+                if win is not None and not sip.isdeleted(win) and win.isVisible():
+                    QApplication.setActiveWindow(win)
+        return super().eventFilter(watched, event)
+
+    def _constrain_popup(self, popup: QWidget) -> None:
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return
+        bounds = screen.availableGeometry()
+        top_left = self.mapToGlobal(QPoint(0, 0))
+        box_top = top_left.y()
+        box_bottom = box_top + self.height() - 1
+        win = self.window()
+        use_win = (win is not None and win is not self and not sip.isdeleted(win)
+                   and win.isVisible())
+        scr_below = max(0, bounds.bottom() - box_bottom)
+        scr_above = max(0, box_top - bounds.top())
+        if use_win:
+            win_rect = QRect(win.mapToGlobal(QPoint(0, 0)), win.size())
+            win_below = max(0, win_rect.bottom() - box_bottom)
+            win_above = max(0, box_top - win_rect.top())
+            h_bounds = bounds.intersected(win_rect)
+            if h_bounds.width() < 140:
+                h_bounds = bounds
+            if max(win_below, win_above) >= 140:
+                avail_below = min(scr_below, win_below)
+                avail_above = min(scr_above, win_above)
+            else:
+                avail_below, avail_above = scr_below, scr_above
+        else:
+            h_bounds = bounds
+            avail_below, avail_above = scr_below, scr_above
+
+        popup_h = popup.height()
+        popup_w = min(popup.width(), max(120, h_bounds.width()))
+        if popup_h <= avail_below:
+            h = popup_h
+            y = box_bottom + 1
+        elif popup_h <= avail_above:
+            h = popup_h
+            y = box_top - h
+        elif avail_above > avail_below:
+            h = max(80, min(popup_h, avail_above))
+            y = box_top - h
+        else:
+            h = max(80, min(popup_h, avail_below))
+            y = box_bottom + 1
+
+        x = top_left.x()
+        if x + popup_w - 1 > h_bounds.right():
+            x = max(h_bounds.left(), h_bounds.right() - popup_w + 1)
+        if x < h_bounds.left():
+            x = h_bounds.left()
+        popup.setGeometry(x, y, popup_w, h)

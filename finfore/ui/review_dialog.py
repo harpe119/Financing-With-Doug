@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import pandas as pd
 
-from PyQt6.QtCore import Qt
+from PyQt6 import sip
+from PyQt6.QtCore import QSignalBlocker, Qt
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout,
                              QHeaderView, QLabel, QMessageBox, QPushButton,
                              QTableWidget, QTableWidgetItem, QVBoxLayout,
@@ -20,7 +21,7 @@ from ..learning import (feedback_key, scoring_window_months,
                         uncategorized_clusters, uncategorized_summary)
 from ..store import Store
 from ..util import fmt_money, fmt_day
-from .widgets import FlowLayout, hint
+from .widgets import BoundedComboBox, FlowLayout, hint
 
 # Trailing windows the queue can be narrowed to. The default matches the span
 # the Insights habits score actually reads, because clearing the pile in order
@@ -67,7 +68,7 @@ class ReviewUncategorizedDialog(QDialog):
 
         wrow = FlowLayout(spacing=10)
         wrow.addWidget(QLabel("Period"))
-        self.window = QComboBox()
+        self.window = BoundedComboBox()
         for label, months in _WINDOWS:
             self.window.addItem(label, months)
         self.window.setCurrentIndex(_DEFAULT_WINDOW)
@@ -149,10 +150,42 @@ class ReviewUncategorizedDialog(QDialog):
         self._reload()
 
     # ---------------------------------------------------------------
+    def _hide_open_popups(self) -> None:
+        for box in [self.window, *self._boxes]:
+            if box is None or sip.isdeleted(box):
+                continue
+            view = box.view()
+            if view is not None and not sip.isdeleted(view) and view.isVisible():
+                box.hidePopup()
+
+    def done(self, result: int) -> None:
+        self._hide_open_popups()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:
+        self._hide_open_popups()
+        super().closeEvent(event)
+
+    def _retire_excess_boxes(self, keep_rows: int) -> None:
+        old_rows = self.table.rowCount()
+        if old_rows <= keep_rows:
+            return
+        for r in range(keep_rows, old_rows):
+            box = self.table.cellWidget(r, 5)
+            if box is None or sip.isdeleted(box):
+                continue
+            box.blockSignals(True)
+            view = box.view()
+            if view is not None and not sip.isdeleted(view) and view.isVisible():
+                box.hidePopup()
+            if box.hasFocus():
+                self.table.setFocus(Qt.FocusReason.OtherFocusReason)
+
     def _reload(self) -> None:
         try:
             self._reload_inner()
         except Exception as exc:
+            self._retire_excess_boxes(0)
             self._clusters, self._boxes = [], []
             self.table.setRowCount(0)
             self.preview.setRowCount(0)
@@ -186,45 +219,71 @@ class ReviewUncategorizedDialog(QDialog):
             f"{'s' if s['hidden_merchants'] != 1 else ''} "
             f"({fmt_money(s['hidden_total'])}) not shown"
             if s["hidden_merchants"] else "")
-        self.table.setRowCount(len(self._clusters))
-        self._boxes = []
-        for r, c in enumerate(self._clusters):
-            name = c.display if len(c.display) <= 46 else c.display[:45] + "…"
-            if c.is_recurring:
-                name = "↻  " + name
-            cells = [name, str(c.n_tx), fmt_money(c.total),
-                     fmt_money(c.recent_total), fmt_money(c.monthly)]
-            for col, text in enumerate(cells):
-                item = QTableWidgetItem(text)
-                if col >= 1:
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight
-                                          | Qt.AlignmentFlag.AlignVCenter)
-                if c.is_recurring and col == 0:
-                    item.setToolTip("Detected as a recurring charge — labelling "
-                                    "this pays off every month")
-                self.table.setItem(r, col, item)
-            box = QComboBox()
-            box.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-            box.setAccessibleName(f'Category for merchant {c.display}')
-            box.addItem("— leave uncategorized —", "")
-            box.addItems(self.categories)
-            if c.suggestion:
-                box.setToolTip(f'Suggestion: {c.suggestion}, based on “{c.suggestion_source}”. '
-                               'Choose it explicitly after checking the entries.')
-            self.table.setCellWidget(r, 5, box)
-            self._boxes.append(box)
-            box.currentIndexChanged.connect(self._update_pending)
+        new_rows = len(self._clusters)
+        boxes: list[QComboBox] = []
+        with QSignalBlocker(self.table), QSignalBlocker(self.table.selectionModel()):
+            self._retire_excess_boxes(new_rows)
+            self.table.setRowCount(new_rows)
+            for r, c in enumerate(self._clusters):
+                name = c.display if len(c.display) <= 46 else c.display[:45] + "…"
+                if c.is_recurring:
+                    name = "↻  " + name
+                cells = [name, str(c.n_tx), fmt_money(c.total),
+                         fmt_money(c.recent_total), fmt_money(c.monthly)]
+                for col, text in enumerate(cells):
+                    item = QTableWidgetItem(text)
+                    if col >= 1:
+                        item.setTextAlignment(Qt.AlignmentFlag.AlignRight
+                                              | Qt.AlignmentFlag.AlignVCenter)
+                    if c.is_recurring and col == 0:
+                        item.setToolTip("Detected as a recurring charge — labelling "
+                                        "this pays off every month")
+                    self.table.setItem(r, col, item)
+                existing = self.table.cellWidget(r, 5)
+                if isinstance(existing, BoundedComboBox) and not sip.isdeleted(existing):
+                    box = existing
+                    with QSignalBlocker(box):
+                        view = box.view()
+                        if view is not None and not sip.isdeleted(view) and view.isVisible():
+                            box.hidePopup()
+                        box.setCurrentIndex(0)
+                else:
+                    box = BoundedComboBox()
+                    box.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+                    box.addItem("— leave uncategorized —", "")
+                    box.addItems(self.categories)
+                    self.table.setCellWidget(r, 5, box)
+                    box.currentIndexChanged.connect(self._update_pending)
+                box.setAccessibleName(f'Category for merchant {c.display}')
+                box.setToolTip(
+                    f'Suggestion: {c.suggestion}, based on “{c.suggestion_source}”. '
+                    'Choose it explicitly after checking the entries.'
+                    if c.suggestion else '')
+                boxes.append(box)
+        self._boxes = boxes
         self.status.setText("")
         self._preview()
         self._update_pending()
+
+    def _prepared_matching_index(self, tx):
+        keys = pd.Series([feedback_key(d, a) for d, a in zip(tx.description, tx.amount)],
+                         index=tx.index)
+        base_mask = tx.category.isin({'Misc', 'Other income', ''}) & tx.category_reviewed.eq(0)
+        return keys, base_mask
 
     def _update_pending(self, *_):
         if not hasattr(self, 'pending_note'):
             return
         try:
-            tx = self.store.transactions()
-            selected = [(c, b) for c, b in zip(self._clusters, self._boxes) if b.currentIndex() > 0]
-            count = sum(len(self._matching_rows(c, tx)) for c, _ in selected)
+            selected = [(c, b) for c, b in zip(self._clusters, self._boxes)
+                        if not sip.isdeleted(b) and b.currentIndex() > 0]
+            if selected:
+                tx = self.store.transactions()
+                prepared = self._prepared_matching_index(tx)
+                count = sum(len(self._matching_rows(c, tx, prepared=prepared))
+                            for c, _ in selected)
+            else:
+                count = 0
             merchants = f'{len(selected)} merchant' + ('s' if len(selected) != 1 else '')
             transactions = f'{count} transaction' + ('s' if count != 1 else '')
             self.pending_note.setText(f'{merchants} · {transactions} ready to review.'
@@ -235,10 +294,12 @@ class ReviewUncategorizedDialog(QDialog):
             self.pending_note.setText('Could not check the pending entries. Close and reopen review.')
             self.apply_btn.setEnabled(False)
 
-    def _matching_rows(self, cluster, tx):
-        keys = [feedback_key(d, a) for d, a in zip(tx.description, tx.amount)]
-        mask = (pd.Series(keys, index=tx.index).eq(cluster.norm_key) &
-                tx.category.isin({'Misc', 'Other income', ''}) & tx.category_reviewed.eq(0))
+    def _matching_rows(self, cluster, tx, *, prepared=None):
+        if prepared is None:
+            keys, base_mask = self._prepared_matching_index(tx)
+        else:
+            keys, base_mask = prepared
+        mask = keys.eq(cluster.norm_key) & base_mask
         if not self.include_older.isChecked():
             mask &= tx.id.isin(cluster.tx_ids)
         return tx[mask]
@@ -292,16 +353,17 @@ class ReviewUncategorizedDialog(QDialog):
 
     def _apply(self) -> None:
         picks = [(c, b.currentText()) for c, b in zip(self._clusters, self._boxes)
-                 if b.currentData() != "" and b.currentIndex() > 0]
+                 if not sip.isdeleted(b) and b.currentData() != "" and b.currentIndex() > 0]
         if not picks:
             QMessageBox.information(self, "Nothing selected",
                                     "Choose a category for at least one merchant.")
             return
         try:
             tx = self.store.transactions()
+            prepared = self._prepared_matching_index(tx)
             choices = {}
             for cluster, category in picks:
-                rows = self._matching_rows(cluster, tx)
+                rows = self._matching_rows(cluster, tx, prepared=prepared)
                 choices.update({int(i): category for i in rows.id})
             if not choices:
                 raise ValueError('These entries have changed or were already reviewed. Reload the review window.')

@@ -6,9 +6,13 @@ ink background so plots feel embedded, not pasted in.
 """
 from __future__ import annotations
 
+import atexit
 from dataclasses import dataclass
+import weakref
 
 import pyqtgraph as pg
+from PyQt6 import sip
+from PyQt6.QtCore import QEvent, QObject, Qt, QTimer
 from PyQt6.QtGui import QColor
 
 @dataclass(frozen=True)
@@ -352,6 +356,7 @@ QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabl
 QDateEdit:disabled {{
     color: {DISABLED_TEXT}; background: {SURFACE}; border: 1px solid {BORDER};
 }}
+QComboBox {{ combobox-popup: 0; }}
 QComboBox::drop-down {{ border: none; width: 22px; }}
 QComboBox::down-arrow {{
     image: none; border-left: 4px solid transparent; border-right: 4px solid transparent;
@@ -361,6 +366,7 @@ QComboBox QAbstractItemView {{
     background: {SURFACE}; border: 1px solid {BORDER};
     selection-background-color: {ACCENT_DIM}; selection-color: {TEXT}; outline: 0;
 }}
+QComboBox QAbstractItemView::item {{ padding: 4px 8px; min-height: 20px; }}
 /* Qt's file browser uses tree/list views rather than our ledger tables. */
 QFileDialog QTreeView, QFileDialog QListView {{
     background: {FIELD}; alternate-background-color: {SURFACE}; color: {TEXT};
@@ -443,7 +449,7 @@ QSlider::handle:horizontal:focus {{ background: {TEXT}; }}
 QMenuBar {{ background: {BG_DARKER}; }}
 QMenuBar::item {{ padding: 6px 10px; background: transparent; }}
 QMenuBar::item:selected {{ background: {RAIL_SELECTED}; border-radius: 6px; }}
-QMenu {{ background: {SURFACE}; border: 1px solid {BORDER}; padding: 4px; }}
+QMenu {{ background: {SURFACE}; border: 1px solid {BORDER}; padding: 4px; menu-scrollable: 1; }}
 QMenu::item {{ padding: 6px 22px; border-radius: 6px; }}
 QMenu::item:selected {{ background: {ACCENT_DIM}; }}
 
@@ -544,8 +550,58 @@ def stylesheet(palette: Palette) -> str:
 QSS = stylesheet(DARK)
 
 
+class _PopupRepaint(QObject):
+    """Refresh the backing window after the compositor dismisses a Qt popup."""
+
+    def eventFilter(self, popup, event):
+        if event.type() == QEvent.Type.Hide:
+            if sip.isdeleted(popup):
+                return False
+            from PyQt6.QtWidgets import QWidget
+            if isinstance(popup, QWidget) and popup.windowType() == Qt.WindowType.Popup:
+                owner = popup.parentWidget()
+                while owner is not None and not sip.isdeleted(owner):
+                    win = owner.window()
+                    if win is None or sip.isdeleted(win):
+                        owner = None
+                        break
+                    if win.windowType() != Qt.WindowType.Popup:
+                        break
+                    owner = win.parentWidget()
+                if owner is not None and not sip.isdeleted(owner):
+                    win = owner.window()
+                    if win is not None and not sip.isdeleted(win) and win.isVisible():
+                        ref = weakref.ref(win)
+                        QTimer.singleShot(0, lambda r=ref: _safe_update(r))
+        return False
+
+
+def _safe_update(ref) -> None:
+    win = ref()
+    if win is not None and not sip.isdeleted(win) and win.isVisible():
+        win.update()
+
+
+def _uninstall_filter(app_ref, attr: str) -> None:
+    app = app_ref() if isinstance(app_ref, weakref.ref) else app_ref
+    if app is None or sip.isdeleted(app):
+        return
+    flt = getattr(app, attr, None)
+    if flt is not None and not sip.isdeleted(flt):
+        app.removeEventFilter(flt)
+
+
 def apply(app, palette: Palette = DARK) -> None:
     from PyQt6.QtGui import QPalette
+    if not hasattr(app, "_fwd_popup_repaint"):
+        app._fwd_popup_repaint = _PopupRepaint(app)
+        app.installEventFilter(app._fwd_popup_repaint)
+        app_ref = weakref.ref(app)
+        cleanup = lambda r=app_ref: _uninstall_filter(r, "_fwd_popup_repaint")
+        app.aboutToQuit.connect(cleanup)
+        atexit.register(cleanup)
+        for effect in (Qt.UIEffect.UI_AnimateCombo, Qt.UIEffect.UI_AnimateMenu, Qt.UIEffect.UI_FadeMenu):
+            app.setEffectEnabled(effect, False)
     p = palette
     pal = app.palette()
     # Unstyled Qt controls (including file browsers) must inherit both sides

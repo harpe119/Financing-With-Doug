@@ -341,7 +341,8 @@ _GENERATED = {
     # not fully forgotten the old habits.
     "turnaround": dict(
         months=20, income=4200.0, rent=1550.0, groceries=580.0, dining=950.0,
-        shopping=800.0, dining_after=320.0, shopping_after=220.0,
+        # Leave a surplus even when the recent complete months all have two paydays.
+        shopping=800.0, dining_after=200.0, shopping_after=130.0,
         change_months_ago=5, checking=3900.0, savings=6100.0, card=1450.0,
         loan_bal=8600.0, invest=7200.0, contribution=250.0, seed=44,
         goals=[("Emergency fund", 14000, "cash"),

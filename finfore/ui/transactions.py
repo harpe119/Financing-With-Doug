@@ -15,7 +15,8 @@ import os
 import tempfile
 
 import pandas as pd
-from PyQt6.QtCore import QDate, QEvent, QItemSelectionModel, QModelIndex, QSize, Qt, QTimer, pyqtSignal
+from PyQt6 import sip
+from PyQt6.QtCore import QDate, QEvent, QItemSelectionModel, QModelIndex, QSignalBlocker, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QBrush, QColor
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFileDialog,
                              QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLayout,
@@ -33,7 +34,7 @@ from .merchant_review import MerchantReviewDialog
 from ..store import Store
 from ..util import fmt_date, fmt_money, fmt_day
 from . import theme
-from .widgets import FlowLayout, InfoDialog, hint
+from .widgets import BoundedComboBox, FlowLayout, InfoDialog, hint
 from .account_dialog import _money_spin
 
 # How many rows to put on screen at once. Every row carries a live QComboBox
@@ -68,7 +69,7 @@ class LedgerTable(QTableWidget):
         super().keyPressEvent(event)
 
 
-class CategoryPicker(QComboBox):
+class CategoryPicker(BoundedComboBox):
     """Open before choosing; scrolling or a closed-arrow key must not save."""
     def keyPressEvent(self, event):
         if (not self.view().isVisible() and event.key() in
@@ -173,6 +174,8 @@ class TransactionsPage(QWidget):
         self._account_types: dict[int, str] = {}
         self._cats: list[str] = list(_ALL_CATS)
         self._suspend_cell_signal = False
+        self._pending_inline_save = None
+        self._reuse_editor = None
         self._load_error: Exception | None = None
         self._shown = PAGE_SIZE
         self._balances = pd.DataFrame()
@@ -210,10 +213,10 @@ class TransactionsPage(QWidget):
         self.tools_menu.addAction('Review uncategorized merchants…', self._review_uncategorized)
         self.review_merchant_action = self.tools_menu.addAction('Review same name…', self._review_selected_merchant)
         self.tools_menu.addSeparator()
-        self.f_account = QComboBox()
-        self.f_category = QComboBox()
-        self.f_since = QComboBox()
-        self.f_review = QComboBox()
+        self.f_account = BoundedComboBox()
+        self.f_category = BoundedComboBox()
+        self.f_since = BoundedComboBox()
+        self.f_review = BoundedComboBox()
         for label, value in [('All transactions', 'all'), ('Needs attention', 'attention'),
                              ('Not reviewed', 'unreviewed'), ('Reviewed by me', 'reviewed'),
                              ('Similar merchant matches', 'similarity')]:
@@ -404,7 +407,7 @@ class TransactionsPage(QWidget):
         self.scope_note = hint('Category changes apply only to the selected entries.')
         self.scope_note.setWordWrap(True)
         summary.addWidget(self.scope_note)
-        self.set_cat = QComboBox()
+        self.set_cat = BoundedComboBox()
         self.set_cat.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.set_cat.setMinimumContentsLength(18)
@@ -487,6 +490,7 @@ class TransactionsPage(QWidget):
         self._load_error = None
         self._shown = PAGE_SIZE
         self.table.clearSelection()
+        self._retire_excess_editors(0)
         self.table.setRowCount(0)
         self._cats = list(_ALL_CATS)
         for combo, text in ((self.f_account, "All accounts"),
@@ -643,6 +647,7 @@ class TransactionsPage(QWidget):
         self._load_error = error
         self._df = pd.DataFrame()
         self._suspend_cell_signal = False
+        self._retire_excess_editors(0)
         self.table.setRowCount(0)
         self._sync_selection_controls()
         self.more_btn.hide()
@@ -854,6 +859,7 @@ class TransactionsPage(QWidget):
         self.empty_message.setToolTip("")
         df = self._df
         if df.empty:
+            self._retire_excess_editors(0)
             self.table.setRowCount(0)
             self.count_lbl.setText("No imported transactions")
             self.more_btn.setVisible(False)
@@ -896,7 +902,9 @@ class TransactionsPage(QWidget):
             df = df.head(self._shown)
 
         self._suspend_cell_signal = True
-        self.table.setRowCount(len(df))
+        new_rows = len(df)
+        self._retire_excess_editors(new_rows)
+        self.table.setRowCount(new_rows)
         pos = QBrush(QColor(theme.POSITIVE))
         neg = QBrush(QColor(theme.NEGATIVE))
         attention = needs_attention(df)
@@ -954,8 +962,14 @@ class TransactionsPage(QWidget):
                     balance.setToolTip("A dated transaction in a checking, savings or credit-card account is required. "
                                        "Investment and loan histories use balance snapshots on Dashboard.")
                 self.table.setItem(r, 5, balance)
-            self.table.setCellWidget(r, self.CAT_COL,
-                                     self._category_editor(row))
+            existing = self.table.cellWidget(r, self.CAT_COL)
+            self._reuse_editor = existing if (isinstance(existing, CategoryPicker) and not sip.isdeleted(existing)) else None
+            try:
+                editor = self._category_editor(row)
+            finally:
+                self._reuse_editor = None
+            if editor is not existing:
+                self.table.setCellWidget(r, self.CAT_COL, editor)
             reviewed = bool(row.category_reviewed)
             label = 'Reviewed by you' if reviewed else SOURCES.get(row.category_source, 'Not reviewed')
             source = QTableWidgetItem(label)
@@ -995,72 +1009,126 @@ class TransactionsPage(QWidget):
             self._show_empty_state("filtered", "No transactions match these filters.",
                                    "Clear filters")
 
+    def _retire_excess_editors(self, keep_rows: int) -> None:
+        """Close popups and detach focus before Qt shrinks table rows."""
+        old_rows = self.table.rowCount()
+        if old_rows <= keep_rows:
+            return
+        for r in range(keep_rows, old_rows):
+            box = self.table.cellWidget(r, self.CAT_COL)
+            if box is None or sip.isdeleted(box):
+                continue
+            box.blockSignals(True)
+            view = box.view()
+            if view is not None and not sip.isdeleted(view) and view.isVisible():
+                box.hidePopup()
+            if box.hasFocus():
+                self.table.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _configure_category_editor(self, box: CategoryPicker, row) -> None:
+        """Update an inline picker in place so editing never destroys its popup owner."""
+        with QSignalBlocker(box):
+            view = box.view()
+            if view is not None and not sip.isdeleted(view) and view.isVisible():
+                box.hidePopup()
+            current = str(row["category"])
+            if getattr(box, "_cats_snapshot", None) != self._cats or box.count() != len(self._cats):
+                box.clear()
+                box.addItems(self._cats)
+                box._cats_snapshot = list(self._cats)
+            i = box.findText(current)
+            if i < 0:
+                box.insertItem(0, current)
+                i = 0
+            box.setCurrentIndex(i)
+            box.setAccessibleName(f'Category for {row.description}, {fmt_date(row.date)}')
+            box.setToolTip(current + '\n' + ('Reviewed by you. ' if row.category_reviewed else 'Not yet reviewed. ')
+                           + (row.category_reason or 'Older category; no original decision was recorded.'))
+            box.setProperty("tx_id", int(row["id"]))
+            box.setProperty("previous", current)
+            box._ledger = self.store
+
     def _category_editor(self, row) -> QComboBox:
         """A per-row category picker — the direct way to fix one mislabel."""
+        reused = getattr(self, "_reuse_editor", None)
+        if isinstance(reused, CategoryPicker) and not sip.isdeleted(reused):
+            self._configure_category_editor(reused, row)
+            return reused
         box = CategoryPicker()
         box.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        box.setAccessibleName(f'Category for {row.description}, {fmt_date(row.date)}')
         box.setAccessibleDescription('Open the list and choose a category to save. Tab leaves the ledger.')
         box.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        box.addItems(self._cats)
-        current = str(row["category"])
-        i = box.findText(current)
-        if i < 0:
-            box.insertItem(0, current)
-            i = 0
-        box.setCurrentIndex(i)
-        box.setToolTip(current + '\n' + ('Reviewed by you. ' if row.category_reviewed else 'Not yet reviewed. ')
-                       + (row.category_reason or 'Older category; no original decision was recorded.'))
-        box.setProperty("tx_id", int(row["id"]))
-        box.setProperty("previous", current)
-        box._ledger = self.store
+        self._configure_category_editor(box, row)
         box.textActivated.connect(
             lambda text, b=box: self._on_cell_category_changed(b, text))
         return box
 
     def _on_cell_category_changed(self, box: QComboBox, text: str) -> None:
-        if self._suspend_cell_signal or box._ledger is not self.store:
+        if sip.isdeleted(box) or self._suspend_cell_signal or box._ledger is not self.store:
             return
         tx_id = box.property("tx_id")
         previous = box.property("previous")
         if tx_id is None or text == previous:
             return
+        key = (int(tx_id), text)
+        if self._pending_inline_save == key:
+            return
+        self._pending_inline_save = key
         ledger = self.store
         QTimer.singleShot(0, lambda: self._save_inline_category(ledger, int(tx_id), text))
 
+    @staticmethod
+    def _is_own_or_hidden_popup(win) -> bool:
+        active = QApplication.activeWindow()
+        if active in (None, win) or sip.isdeleted(active):
+            return True
+        return active.windowType() == Qt.WindowType.Popup and not active.isVisible()
+
     def _save_inline_category(self, ledger, tx_id, category):
-        if self.store is not ledger:
+        self._pending_inline_save = None
+        if sip.isdeleted(self) or sip.isdeleted(self.table) or self.store is not ledger:
             return
-        # Move focus before replacing editors. Deleting a focused combo can
-        # deactivate the native popup's owner as Qt finishes closing it.
+        # Move focus before updating editors so keyboard navigation returns to the ledger.
         self.table.setFocus(Qt.FocusReason.OtherFocusReason)
-        restore = self.window().isActiveWindow()
+        win = self.window()
+        restore = (win is not None and not sip.isdeleted(win) and self.isVisible()
+                   and self._is_own_or_hidden_popup(win))
         self._recategorize([tx_id], category)
+        if sip.isdeleted(self) or sip.isdeleted(self.table):
+            return
         for row in range(self.table.rowCount()):
-            if self.table.item(row, 0).data(Qt.ItemDataRole.UserRole) == tx_id:
+            item = self.table.item(row, 0)
+            if item is not None and item.data(Qt.ItemDataRole.UserRole) == tx_id:
                 self.table.setCurrentCell(row, self.CAT_COL, QItemSelectionModel.SelectionFlag.NoUpdate)
                 break
+        if restore:
+            QApplication.setActiveWindow(win)
         self.table.setFocus(Qt.FocusReason.OtherFocusReason)
         if restore:
             QTimer.singleShot(0, lambda: self._restore_ledger_focus(ledger))
 
     def _restore_ledger_focus(self, ledger):
+        if sip.isdeleted(self) or sip.isdeleted(self.table):
+            return
+        win = self.window()
+        if win is None or sip.isdeleted(win):
+            return
         if (self.store is ledger and self.isVisible() and
-                QApplication.activeWindow() in (None, self.window()) and
+                self._is_own_or_hidden_popup(win) and
                 QApplication.focusWidget() in (None, self.table)):
-            # Qt can finish deleting the old native combo popup after the
-            # redraw. Restore this edit's owner, without taking another
-            # widget's focus if the user has moved on.
-            QApplication.setActiveWindow(self.window())
+            # Restore this edit's owner without taking another widget's focus
+            # if the user has moved on.
+            QApplication.setActiveWindow(win)
             self.table.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _edit_current_category(self):
         row = self.table.currentRow()
         if row >= 0:
             box = self.table.cellWidget(row, self.CAT_COL)
-            box.setFocus(Qt.FocusReason.ShortcutFocusReason)
-            box.showPopup()
+            if box is not None and not sip.isdeleted(box):
+                box.setFocus(Qt.FocusReason.ShortcutFocusReason)
+                box.showPopup()
 
     # ---------------------------------------------------------------
     def _selected_ids(self) -> list[int]:

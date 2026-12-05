@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 import sys
 import tempfile
@@ -162,7 +162,7 @@ class AccountDebugTests(unittest.TestCase):
         self.assertFalse((balances['after']<0).any())
 
     def test_separate_account_history_uses_snapshots_and_signed_debt(self):
-        first=date.today().replace(day=1)
+        first=date.today() - timedelta(days=7)
         invest=self.store.add_account(Account('401k',AccountType.INVESTMENT,12000,date.today()))
         loan=self.store.add_account(Account('Loan',AccountType.LOAN,4000,date.today()))
         self.store.add_snapshot(invest,first,10000)
