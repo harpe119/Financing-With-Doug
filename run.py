@@ -81,11 +81,14 @@ def main() -> int:
     source.add_argument("--family-invitation", type=Path, help="Open a family bank invitation or setup file")
     ap.add_argument("--copy-ledger", type=Path, help="Initialize the personal pilot from a copy of this FWD database")
     source.add_argument("--db",
-                    default=str(Path.home() / ".ledgerline" / "ledgerline.db"),
+                    default=None,
                     help="SQLite database file (created if missing)")
     # A frozen GUI build can be handed arguments by the OS (macOS passes -psn_*),
     # so unknown flags are ignored rather than aborting with a usage error.
     args, _unknown = ap.parse_known_args()
+    explicit_db = args.db is not None
+    if args.db is None:
+        args.db = str(Path.home() / ".ledgerline" / "ledgerline.db")
 
     app = QApplication(sys.argv)
     app.setApplicationName("Financing with Doug")
@@ -140,6 +143,15 @@ def main() -> int:
             args.plaid_family_sandbox = True
     if args.copy_ledger and not args.plaid_personal:
         ap.error("--copy-ledger requires --plaid-personal.")
+    wsl_pilot = Path.home() / '.ledgerline/plaid-wsl'
+    wsl_configured = sys.platform == 'win32' and (wsl_pilot / 'wsl.json').is_file()
+    if (wsl_configured and not explicit_db and not args.family_invitation
+            and not (args.plaid_sandbox or args.plaid_personal or args.plaid_fresh
+                     or args.plaid_family_sandbox or args.plaid_direct_sandbox
+                     or args.plaid_wsl)):
+        from PyQt6.QtCore import QSettings
+        if QSettings("Doug", "Financing with Doug").value("auto_open_linked_bank", False, type=bool):
+            args.plaid_wsl = True
     separate_pilot = (args.plaid_sandbox or args.plaid_personal or args.plaid_fresh
                       or args.plaid_family_sandbox or args.plaid_direct_sandbox or args.plaid_wsl)
     if not separate_pilot and direct_env is None and has_credentials('production'):
@@ -147,7 +159,6 @@ def main() -> int:
     if args.plaid_direct_sandbox:
         direct_env = 'sandbox'
     personal = args.plaid_personal or args.plaid_fresh or args.plaid_wsl or direct_env == 'production'
-    wsl_pilot = Path.home() / '.ledgerline/plaid-wsl'
     wsl_command = None
     pilot_enabled = separate_pilot or direct_env is not None
     if separate_pilot:
@@ -254,14 +265,30 @@ def main() -> int:
         win.bank_pilot.wsl_command = wsl_command
         win.bank_pilot.sync_only = True
         win.bank_pilot.update()
-    if not separate_pilot:
-        from scripts.plaid_family import CONFIG
-        launcher = [sys.executable]
-        if not getattr(sys, 'frozen', False):
-            launcher.append(str(Path(__file__).resolve()))
-        if sys.platform == 'win32' and (wsl_pilot / 'wsl.json').is_file():
+    launcher = [sys.executable]
+    if not getattr(sys, 'frozen', False):
+        launcher.append(str(Path(__file__).resolve()))
+    if wsl_configured and (args.plaid_wsl or not separate_pilot):
+        from PyQt6.QtCore import QSettings
+        main_settings = QSettings("Doug", "Financing with Doug")
+        if args.plaid_wsl:
+            open_local = win.file_menu.addAction("Open local ledger…")
+            open_local.triggered.connect(
+                lambda: subprocess.Popen([*launcher, "--db", str(Path.home() / ".ledgerline" / "ledgerline.db")]))
+        else:
             action = win.file_menu.addAction("Open linked bank ledger…")
             action.triggered.connect(lambda: subprocess.Popen([*launcher, "--plaid-wsl"]))
+        auto_wsl = win.file_menu.addAction("Open linked bank ledger on startup")
+        auto_wsl.setCheckable(True)
+        auto_wsl.setChecked(main_settings.value("auto_open_linked_bank", False, type=bool))
+        auto_wsl.setToolTip("Automatically open your linked bank ledger each time Financing with Doug starts")
+        auto_wsl.toggled.connect(lambda on: (
+            main_settings.setValue("auto_open_linked_bank", bool(on)),
+            win.status("Financing with Doug will open the linked bank ledger automatically next launch."
+                       if on else "Financing with Doug will open your local ledger on startup."),
+        ))
+    if not separate_pilot:
+        from scripts.plaid_family import CONFIG
         if CONFIG.is_file():
             action = win.file_menu.addAction("Open family bank test…")
             action.triggered.connect(lambda: subprocess.Popen([*launcher, "--plaid-family-sandbox"]))

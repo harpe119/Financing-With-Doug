@@ -174,7 +174,8 @@ class BankPilot(QObject):
                 SELECT b.remote,a.type FROM bank_accounts b JOIN accounts a ON a.id=b.local WHERE b.item=?
             """, (row['item'],)).fetchall()
             command = dict(action='sync', item=row['item'], cursor=row['cursor'],
-                           accounts=[remote for remote, kind in mappings if kind != 'loan'])
+                           accounts=[remote for remote, kind in mappings if kind != 'loan'],
+                           include_balances=True)
             loans = [remote for remote, kind in mappings if kind == 'loan']
             if loans:
                 command['loans'] = loans
@@ -320,9 +321,11 @@ class BankPilot(QObject):
                 self.choose_account(result, adding=True, allow_share=command['action'] == 'accounts')
             elif new_account:
                 remote, local, cursor = new_account
+                synced_at = datetime.now().astimezone().isoformat(timespec='seconds')
                 with store.undo_group('Add connected bank account'):
                     apply_batch(store, command['item'], cursor, result['pages'], new_account=(remote, local),
-                                loan_balances=result.get('loan_balances'), loan_activity=result.get('loan_activity'))
+                                loan_balances=result.get('loan_balances'), loan_activity=result.get('loan_activity'),
+                                account_balances=result.get('account_balances'), synced_at=synced_at)
                     refresh_derived(store, label='Add bank account')
                 self.window.refresh_current()
                 self.sync_if_linked()
@@ -339,9 +342,11 @@ class BankPilot(QObject):
                     self.sync_timer.start(_HISTORY_INTERVAL)
                     return
                 self.retry_delay = _MINUTE_MS
+                synced_at = datetime.now().astimezone().isoformat(timespec='seconds')
                 with store.undo_group(f'Sync {self.bank_label}'):
                     changed = apply_batch(store, command['item'], command['cursor'], result['pages'],
-                                          loan_balances=result.get('loan_balances'), loan_activity=result.get('loan_activity'))
+                                          loan_balances=result.get('loan_balances'), loan_activity=result.get('loan_activity'),
+                                          account_balances=result.get('account_balances'), synced_at=synced_at)
                     if changed:
                         refresh_derived(store, label=f'{self.bank_label} sync')
                 self.last_checked = datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %Z')
@@ -438,7 +443,8 @@ class BankPilot(QObject):
             new = dialog.get_account()
         if adding:
             local = new if new else eligible[choices.index(selection)-1].id
-            command = dict(action='sync', item=result['item'], cursor='', accounts=[bank['id']])
+            command = dict(action='sync', item=result['item'], cursor='', accounts=[bank['id']],
+                           include_balances=True)
             if kind == AccountType.LOAN:
                 command.update(accounts=[], loans=[bank['id']])
             self.request(command,

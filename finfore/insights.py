@@ -777,3 +777,153 @@ def suggestions(agg: Aggregates, recurring: list[RecurringItem],
             kind="praise"))
 
     return levers + notes
+
+
+# --- multi-month category trends & period comparisons -----------------------
+def _complete_monthly_spending(tx: pd.DataFrame, today: date | None = None) -> pd.DataFrame:
+    """Per-month personal spending totals by category for completed calendar months.
+
+    Returns a DataFrame indexed by ``pd.Period`` (monthly) with positive dollar
+    spending per category column, sorted oldest to newest.
+    """
+    if tx.empty:
+        return pd.DataFrame()
+    df = personal_transactions(tx)
+    if df.empty:
+        return pd.DataFrame()
+    df = df.copy()
+    df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    df = df[df["date"].notna() & (df["amount"] < 0)]
+    if "category" in df:
+        df = df[~df["category"].isin(INCOME)]
+    if df.empty:
+        return pd.DataFrame()
+    cutoff = pd.Period(today or date.today(), freq="M")
+    df["month"] = df["date"].dt.to_period("M")
+    df = df[df["month"] < cutoff]
+    if df.empty:
+        return pd.DataFrame()
+    df["spent"] = -df["amount"].astype(float)
+    piv = df.pivot_table(index="month", columns="category", values="spent",
+                         aggfunc="sum", fill_value=0.0)
+    full_range = pd.period_range(piv.index.min(), piv.index.max(), freq="M")
+    piv = piv.reindex(full_range, fill_value=0.0)
+    order = piv.sum().sort_values(ascending=False).index.tolist()
+    return piv[order]
+
+
+def category_monthly_trend(tx: pd.DataFrame, *, months: int = 12,
+                           today: date | None = None) -> pd.DataFrame:
+    """Complete-month spending per category for up to the latest ``months`` months.
+
+    Index is ``month_start`` (Timestamp at day 1 of each month); columns are
+    ``Total`` followed by individual spending categories ordered by total spend.
+    """
+    piv = _complete_monthly_spending(tx, today=today)
+    if piv.empty:
+        return pd.DataFrame()
+    piv = piv.tail(max(1, int(months))).copy()
+    totals = piv.sum(axis=1)
+    cat_cols = [c for c in piv.columns if piv[c].sum() > 0]
+    cat_cols.sort(key=lambda c: -float(piv[c].sum()))
+    out = pd.DataFrame({"Total": totals}, index=piv.index)
+    for col in cat_cols:
+        out[col] = piv[col]
+    out.index = out.index.to_timestamp()
+    out.index.name = "month_start"
+    return out
+
+
+def _period_span_label(periods: list[pd.Period]) -> str:
+    if not periods:
+        return ""
+    if len(periods) == 1:
+        return periods[0].strftime("%b %Y")
+    return f"{periods[0].strftime('%b %Y')} – {periods[-1].strftime('%b %Y')}"
+
+
+def period_spending_comparison(tx: pd.DataFrame, *, mode: str = "yoy",
+                               today: date | None = None) -> dict:
+    """Compare personal spending across two equal-length calendar windows.
+
+    ``mode``:
+      - ``"yoy"``: latest complete months (up to 12) vs. the exact same
+        calendar months one year earlier.
+      - ``"quarter"``: last 3 complete months vs. the 3 months prior.
+      - ``"month"``: last complete month vs. the month before it.
+    """
+    piv = _complete_monthly_spending(tx, today=today)
+    empty = {
+        "mode": mode, "available": False, "reason": "",
+        "current_label": "", "prior_label": "", "months_compared": 0,
+        "total_current": 0.0, "total_prior": 0.0, "total_delta": 0.0,
+        "total_pct": None, "rows": [],
+    }
+    if piv.empty:
+        empty["reason"] = "Import at least two complete months of transactions to compare spending."
+        return empty
+
+    all_months = list(piv.index)
+    if mode == "yoy":
+        month_set = set(all_months)
+        matched = [m for m in all_months if (m - 12) in month_set][-12:]
+        if not matched:
+            empty["reason"] = (
+                f"Year-over-year needs at least 13 complete months of history "
+                f"(you have {len(all_months)}). Try Quarter vs. prior quarter or Month vs. prior month.")
+            return empty
+        cur_months = matched
+        pri_months = [m - 12 for m in matched]
+    elif mode == "quarter":
+        if len(all_months) < 6:
+            empty["reason"] = (
+                f"Quarter comparison needs at least 6 complete months of history "
+                f"(you have {len(all_months)}).")
+            return empty
+        cur_months = all_months[-3:]
+        pri_months = all_months[-6:-3]
+    elif mode == "month":
+        if len(all_months) < 2:
+            empty["reason"] = "Month-over-month comparison needs at least 2 complete months of history."
+            return empty
+        cur_months = all_months[-1:]
+        pri_months = all_months[-2:-1]
+    else:
+        raise ValueError(f"Unknown comparison mode: {mode}")
+
+    cur_sum = piv.loc[cur_months].sum()
+    pri_sum = piv.loc[pri_months].sum()
+    total_cur = float(cur_sum.sum())
+    total_pri = float(pri_sum.sum())
+    total_delta = round(total_cur - total_pri, 2)
+    total_pct = ((total_delta / total_pri) * 100.0) if total_pri > 0.005 else None
+
+    rows = []
+    for cat in piv.columns:
+        c = float(cur_sum[cat])
+        p = float(pri_sum[cat])
+        if c < 0.005 and p < 0.005:
+            continue
+        delta = round(c - p, 2)
+        pct = ((delta / p) * 100.0) if p > 0.005 else None
+        rows.append({
+            "category": str(cat),
+            "current": round(c, 2),
+            "prior": round(p, 2),
+            "delta": delta,
+            "pct": pct,
+        })
+    rows.sort(key=lambda r: (-abs(r["delta"]), -r["current"]))
+    return {
+        "mode": mode,
+        "available": True,
+        "reason": "",
+        "current_label": _period_span_label(cur_months),
+        "prior_label": _period_span_label(pri_months),
+        "months_compared": len(cur_months),
+        "total_current": round(total_cur, 2),
+        "total_prior": round(total_pri, 2),
+        "total_delta": total_delta,
+        "total_pct": total_pct,
+        "rows": rows,
+    }

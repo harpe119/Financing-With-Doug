@@ -284,7 +284,8 @@ class BankFeedTests(unittest.TestCase):
             self.addCleanup(lambda: sip.delete(window) if not sip.isdeleted(window) else None)
             app.processEvents()
             pilot = window.bank_pilot
-            sync = dict(action='sync', item='item', cursor='saved', accounts=['checking'])
+            sync = dict(action='sync', item='item', cursor='saved', accounts=['checking'],
+                        include_balances=True)
             request.assert_called_with(sync)
             def finish(command, result, code):
                 proc = pilot.process = Mock()

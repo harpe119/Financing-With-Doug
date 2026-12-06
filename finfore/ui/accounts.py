@@ -15,8 +15,9 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDialog,
                              QWidget)
 
 from ..account_view import (AccountStatus, account_statuses, ago_text,
-                            held_amount, money_exact, owed_amount,
-                            split_accounts, summary_line, terms_text)
+                            bank_balances, held_amount, money_exact,
+                            owed_amount, split_accounts, summary_line,
+                            terms_text)
 from ..models import Account, AccountType
 from ..ingest import (ImportConfig, SIGN_MODES, balances_from_activity,
                       guess_mapping, guess_snapshot_mapping, parse_snapshots,
@@ -831,12 +832,13 @@ class UpdateBalanceDialog(QDialog):
     the day it was true — and re-anchors the account's history to them.
     """
 
-    def __init__(self, account: Account, parent=None):
+    def __init__(self, account: Account, parent=None, *, bank_balance=None, auto_sync: bool = False):
         super().__init__(parent)
         self.account = account
+        self._bank_balance = bank_balance
         self.setWindowTitle(f"Update balance · {account.name}")
         self.setMinimumSize(460, 260)
-        self.resize(480, 280)
+        self.resize(500, 310 if bank_balance is not None else 280)
         owed = account.type in (AccountType.CREDIT, AccountType.LOAN)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 20, 20, 20)
@@ -864,6 +866,34 @@ class UpdateBalanceDialog(QDialog):
                             'and holds, and do not use Available balance. If today is not over, select the last full day. '
                             if account.type.is_cashlike else 'Use the dated value from your statement. ') +
                            'Type digits as cents: 1234 becomes $12.34.'))
+        self.use_bank_btn: QPushButton | None = None
+        self.auto_sync_chk: QCheckBox | None = None
+        if bank_balance is not None and bank_balance.current is not None:
+            synced_day = bank_balance.synced_day()
+            when_text = f" on {fmt_day(synced_day)}" if synced_day else ""
+            avail_text = (f" ({money_exact(bank_balance.available)} available)"
+                          if account.type in (AccountType.CHECKING, AccountType.SAVINGS)
+                          and bank_balance.available is not None
+                          and abs(bank_balance.available - bank_balance.current) >= 0.005 else "")
+            bank_row = QHBoxLayout()
+            bank_row.setSpacing(10)
+            bank_hint = hint(
+                f"Latest bank sync{when_text} reported {money_exact(bank_balance.current)}"
+                f"{avail_text} — intraday balances may include pending items.")
+            bank_row.addWidget(bank_hint, 1)
+            self.use_bank_btn = QPushButton("Use bank balance")
+            self.use_bank_btn.setObjectName("small")
+            self.use_bank_btn.setToolTip("Fill in the latest bank-reported balance and date")
+            self.use_bank_btn.clicked.connect(self._use_bank_balance)
+            bank_row.addWidget(self.use_bank_btn, 0, Qt.AlignmentFlag.AlignTop)
+            lay.addLayout(bank_row)
+            self.auto_sync_chk = QCheckBox("Automatically update this balance during bank sync")
+            self.auto_sync_chk.setChecked(bool(auto_sync))
+            self.auto_sync_chk.setToolTip(
+                "When checked, each bank sync automatically records the bank's reported current "
+                "balance as this account's latest balance snapshot. Especially handy for loans "
+                "and investments; cash accounts can leave this off to keep strict end-of-day anchors.")
+            lay.addWidget(self.auto_sync_chk)
         lay.addStretch(1)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                    | QDialogButtonBox.StandardButton.Cancel)
@@ -874,6 +904,17 @@ class UpdateBalanceDialog(QDialog):
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
         lay.addWidget(buttons)
+
+    def _use_bank_balance(self) -> None:
+        if self._bank_balance is None or self._bank_balance.current is None:
+            return
+        self.balance.setValue(float(self._bank_balance.current))
+        synced_day = self._bank_balance.synced_day()
+        if synced_day is not None:
+            self.when.setDate(QDate(synced_day.year, synced_day.month, synced_day.day))
+
+    def auto_sync_enabled(self) -> bool | None:
+        return self.auto_sync_chk.isChecked() if self.auto_sync_chk is not None else None
 
     def _accept(self) -> None:
         self.balance.interpretText()
@@ -1205,15 +1246,23 @@ class AccountsPage(QWidget):
             amount_color = (theme.RED if is_owed or shown < 0 else None)
             status_color = theme.AMBER if st.level == "caution" else theme.MUTED
             tip = _FIX_TIPS.get(st.fix or "", "")
+            updated_text = (f"Synced {ago_text(st.sync_age_days).lower()}"
+                            if st.sync_age_days is not None else ago_text(st.age_days))
+            updated_tips = []
+            if st.synced_at:
+                updated_tips.append(f"Last bank sync: {fmt_day(st.synced_at)}")
+            if st.anchor:
+                updated_tips.append(f"Posted balance anchor: {fmt_day(st.anchor)}")
+            status_tips = [p for p in (st.text, tip, st.bank_tip) if p]
             vals = [
                 self._cell(a.name, enabled=True, tip=a.name),
                 self._cell(a.type.label, enabled=True),
                 self._cell(money_exact(shown), right=True, font=mono,
                            color=amount_color, enabled=True),
-                self._cell(ago_text(st.age_days), enabled=True,
-                           tip=(fmt_day(st.anchor) if st.anchor else None)),
+                self._cell(updated_text, enabled=True,
+                           tip="\n".join(updated_tips) if updated_tips else None),
                 self._cell(st.text, color=status_color, enabled=True,
-                           tip=(f"{st.text}. {tip}" if tip else st.text)),
+                           tip="\n".join(status_tips)),
                 self._cell(terms_text(a), enabled=True, tip=terms_text(a)),
             ]
             vals[0].setData(Qt.ItemDataRole.UserRole, a.id)
@@ -1328,12 +1377,19 @@ class AccountsPage(QWidget):
         a = self._selected()
         if not a:
             return
-        dlg = UpdateBalanceDialog(a, self)
+        bank_bal = bank_balances(self.store).get(a.id)
+        prev_auto = self.store.auto_sync_balance(a.id)
+        dlg = (UpdateBalanceDialog(a, self, bank_balance=bank_bal, auto_sync=prev_auto)
+               if bank_bal is not None else UpdateBalanceDialog(a, self))
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         balance, when = dlg.get_values()
         a.balance, a.balance_date = balance, when
-        self.store.update_account(a)
+        new_auto = dlg.auto_sync_enabled() if hasattr(dlg, "auto_sync_enabled") else None
+        with self.store.undo_group("Update account balance"):
+            self.store.update_account(a)
+            if new_auto is not None and new_auto != prev_auto:
+                self.store.set_auto_sync_balance(a.id, new_auto)
         self.refresh()
         self.main.refresh_current()
         self.main.status(f"Balance updated for {a.name}.")

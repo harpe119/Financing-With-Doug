@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit, QDia
                              QScrollArea, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
                              QVBoxLayout, QWidget)
 
-from ..categorize import BUSINESS_CATEGORY, PERSONAL_EXCLUSIONS, RULES
+from ..categorize import BUSINESS_CATEGORY, PERSONAL_EXCLUSIONS, RULES, parse_splits
 from ..category_review import SOURCES, needs_attention, reviewed_dataset
 from ..history import transaction_balances
 from ..account_view import money_exact
@@ -146,6 +146,11 @@ def all_categories(store: Store | None = None, transactions=None) -> list[str]:
             df = store.transactions() if transactions is None else transactions
             if not df.empty:
                 cats |= {c for c in df["category"].dropna().unique() if c}
+                if "splits" in df:
+                    for raw in df["splits"].dropna().unique():
+                        for leg in parse_splits(raw):
+                            if leg.get("category"):
+                                cats.add(str(leg["category"]))
         except Exception:
             pass
         try:
@@ -312,6 +317,14 @@ class TransactionsPage(QWidget):
         self.review_merchant_btn = QPushButton('Review same name…')
         self.review_merchant_btn.setToolTip('Select one transaction to preview and review other entries with the exact same name.')
         self.review_merchant_btn.clicked.connect(self._review_selected_merchant)
+        self.note_btn = QPushButton('Add note…')
+        self.note_btn.setObjectName('small')
+        self.note_btn.setToolTip('Add or edit a searchable note on the selected transaction.')
+        self.note_btn.clicked.connect(self._edit_selected_note)
+        self.split_btn = QPushButton('Split…')
+        self.split_btn.setObjectName('small')
+        self.split_btn.setToolTip('Divide the selected transaction across multiple spending categories.')
+        self.split_btn.clicked.connect(self._edit_selected_split)
         self.selection_more = QPushButton('More…')
         self.selection_menu = QMenu(self.selection_more)
         self.selection_more.setMenu(self.selection_menu)
@@ -404,6 +417,8 @@ class TransactionsPage(QWidget):
         selection.addWidget(self.selected_lbl)
         selection.addWidget(self.confirm_btn)
         selection.addWidget(self.review_merchant_btn)
+        selection.addWidget(self.note_btn)
+        selection.addWidget(self.split_btn)
         self.scope_note = hint('Category changes apply only to the selected entries.')
         self.scope_note.setWordWrap(True)
         summary.addWidget(self.scope_note)
@@ -443,6 +458,10 @@ class TransactionsPage(QWidget):
 
         self.learned_lbl = hint("")
         lay.addWidget(self.learned_lbl)
+        self.rules_btn = QAction('Learned category rules…', self)
+        self.rules_btn.setToolTip('View, edit, delete, or re-apply merchant rules Doug has learned from your edits.')
+        self.rules_btn.triggered.connect(self._manage_rules)
+        self.tools_menu.addAction(self.rules_btn)
         self.export_labels_btn = QAction('Export reviewed data…', self)
         self.export_labels_btn.setToolTip('Save a local CSV of current human-reviewed labels, dates and merchant groups for later evaluation. Automatic guesses are excluded.')
         self.export_labels_btn.triggered.connect(self._export_reviewed)
@@ -482,6 +501,17 @@ class TransactionsPage(QWidget):
     def _import_details(self):
         from .import_dialog import ImportDetailsDialog
         ImportDetailsDialog(self.store,self).exec()
+
+    def _manage_rules(self) -> None:
+        from .rules_dialog import LearnedRulesDialog
+        dlg = LearnedRulesDialog(self.store, self._cats, self)
+        try:
+            dlg.exec()
+        finally:
+            changed = dlg.changed
+            dlg.deleteLater()
+        if changed:
+            self._refresh_after_action()
 
     def reset_for_store(self) -> None:
         """Do not carry transaction IDs or pending edits into another ledger."""
@@ -550,6 +580,13 @@ class TransactionsPage(QWidget):
         self.why_btn.setEnabled(count == 1)
         self.review_merchant_btn.setEnabled(count == 1)
         self.review_merchant_action.setEnabled(count == 1)
+        single_row = self._selected_single_row()
+        self.note_btn.setEnabled(single_row is not None)
+        self.note_btn.setText("Edit note…" if single_row is not None and str(single_row.get("note") or "").strip() else "Add note…")
+        can_split = single_row is not None and abs(float(single_row["amount"])) >= 0.01
+        self.split_btn.setEnabled(can_split)
+        has_split = single_row is not None and bool(parse_splits(single_row.get("splits", "")))
+        self.split_btn.setText("Edit split…" if has_split else "Split…")
         self.bulk_actions.setVisible(count > 0)
         self.selected_lbl.setText(f"{count} transaction{'s' if count != 1 else ''} selected")
         self.scope_note.setText('Category changes will also be remembered for future imports.'
@@ -569,15 +606,16 @@ class TransactionsPage(QWidget):
                 self.reimbursement_note.setText("For a business repayment included in this deposit.")
                 self.reimbursement_btn.setText("Separate reimbursement…")
 
-    def _selected_deposit(self):
+    def _selected_single_row(self):
         ids = self._selected_ids()
         if len(ids) != 1 or self._df.empty:
             return None
         rows = self._df[self._df["id"] == ids[0]]
-        if rows.empty:
-            return None
-        row = rows.iloc[0]
-        if row["amount"] > 0 and row["category"] not in PERSONAL_EXCLUSIONS:
+        return None if rows.empty else rows.iloc[0]
+
+    def _selected_deposit(self):
+        row = self._selected_single_row()
+        if row is not None and row["amount"] > 0 and row["category"] not in PERSONAL_EXCLUSIONS:
             return row
         return None
 
@@ -753,7 +791,13 @@ class TransactionsPage(QWidget):
         if self._df.empty:
             cat_items = [("All categories", None)]
         else:
-            seen = sorted({c for c in self._df["category"].dropna().unique()})
+            seen_set = {c for c in self._df["category"].dropna().unique() if c}
+            if "splits" in self._df:
+                for raw in self._df["splits"].dropna().unique():
+                    for leg in parse_splits(raw):
+                        if leg.get("category"):
+                            seen_set.add(str(leg["category"]))
+            seen = sorted(seen_set)
             current_category = self.f_category.currentData()
             if current_category and current_category not in seen:
                 seen = sorted([*seen, current_category])
@@ -873,7 +917,12 @@ class TransactionsPage(QWidget):
         if acct is not None:
             df = df[df["account_id"] == acct]
         if cat is not None:
-            df = df[df["category"] == cat]
+            cat_match = df["category"] == cat
+            if "splits" in df:
+                split_match = df["splits"].fillna("").map(
+                    lambda raw: any(str(leg.get("category", "")) == cat for leg in parse_splits(raw)))
+                cat_match = cat_match | split_match
+            df = df[cat_match]
         review = self.f_review.currentData()
         if review == 'attention':
             df = df[needs_attention(df)]
@@ -884,8 +933,12 @@ class TransactionsPage(QWidget):
         elif review == 'similarity':
             df = df[df.category_source.eq('similarity') & df.category_reviewed.eq(0)]
         if q:
-            df = df[df["description"].fillna("").str.lower()
-                    .str.contains(q, regex=False, na=False)]
+            q_match = df["description"].fillna("").str.lower().str.contains(q, regex=False, na=False)
+            if "note" in df:
+                q_match = q_match | df["note"].fillna("").str.lower().str.contains(q, regex=False, na=False)
+            if "splits" in df:
+                q_match = q_match | df["splits"].fillna("").str.lower().str.contains(q, regex=False, na=False)
+            df = df[q_match]
         cutoff = self._since_cutoff()
         undated = int(df["date"].isna().sum())
         older = int((df["date"] < cutoff).sum()) if cutoff is not None else 0
@@ -930,12 +983,33 @@ class TransactionsPage(QWidget):
                                  | Qt.AlignmentFlag.AlignVCenter)
             amt.setForeground(pos if amount >= 0 else neg)
             reimbursement = float(row.get("business_reimbursement", 0))
+            splits = parse_splits(row.get("splits", ""))
+            note_text = str(row.get("note") or "").strip()
+            extra_lines = []
+            tip_lines = [str(row["description"])]
             if reimbursement > 0:
                 amt.setToolTip(f"Includes {fmt_money(reimbursement)} business reimbursement. "
                                f"Personal amount: {fmt_money(amount - reimbursement)}.")
-                desc.setText(f"{row['description']}\nIncludes {fmt_money(reimbursement)} reimbursement")
-                desc.setToolTip(f"{row['description']}\n{amt.toolTip()}")
-            self.table.setRowHeight(r, 56 if reimbursement > 0 else 38)
+                extra_lines.append(f"Includes {fmt_money(reimbursement)} reimbursement")
+                tip_lines.append(amt.toolTip())
+            if splits:
+                summary = " · ".join(f"{leg['category']} {fmt_money(abs(float(leg['amount'])))}" for leg in splits[:3])
+                if len(splits) > 3:
+                    summary += f" (+{len(splits) - 3} more)"
+                extra_lines.append(f"Split: {summary}")
+                tip_lines.append("Split: " + ", ".join(
+                    f"{leg['category']} {fmt_money(float(leg['amount']), signed=True)}"
+                    + (f" ({leg['note']})" if leg.get('note') else "")
+                    for leg in splits))
+            if note_text:
+                short_note = note_text if len(note_text) <= 68 else note_text[:67] + "…"
+                extra_lines.append(f"Note: {short_note}")
+                tip_lines.append(f"Note: {note_text}")
+            if extra_lines:
+                desc.setText(f"{row['description']}\n" + "\n".join(extra_lines))
+                desc.setToolTip("\n".join(tip_lines))
+            row_h = 38 + (18 * len(extra_lines))
+            self.table.setRowHeight(r, row_h)
             for col, item in zip((0, 1, 2, 4), (d, a, desc, amt)):
                 self.table.setItem(r, col, item)
             if self.show_balances.isChecked():
@@ -1006,8 +1080,21 @@ class TransactionsPage(QWidget):
         self.count_lbl.setToolTip("Net cash flow adds all amounts matching these filters, "
                                  "including rows beyond the first page and business entries.")
         if total == 0:
-            self._show_empty_state("filtered", "No transactions match these filters.",
-                                   "Clear filters")
+            if q == "doug":
+                self._show_empty_state(
+                    "filtered",
+                    "Doug does not charge for his services (mostly because Doug cannot legally hold a bank account).",
+                    "Clear filters")
+            elif q in ("banana", "bananas"):
+                self._show_empty_state(
+                    "filtered",
+                    "No banana transactions found. Doug has dispatched a small field sample anyway.",
+                    "Clear filters")
+                from .doug_says import launch_banana_rain
+                launch_banana_rain(self.window())
+            else:
+                self._show_empty_state("filtered", "No transactions match these filters.",
+                                       "Clear filters")
 
     def _retire_excess_editors(self, keep_rows: int) -> None:
         """Close popups and detach focus before Qt shrinks table rows."""
@@ -1031,7 +1118,8 @@ class TransactionsPage(QWidget):
             view = box.view()
             if view is not None and not sip.isdeleted(view) and view.isVisible():
                 box.hidePopup()
-            current = str(row["category"])
+            splits = parse_splits(row.get("splits", ""))
+            current = f"Split ({len(splits)})" if splits else str(row["category"])
             if getattr(box, "_cats_snapshot", None) != self._cats or box.count() != len(self._cats):
                 box.clear()
                 box.addItems(self._cats)
@@ -1041,11 +1129,20 @@ class TransactionsPage(QWidget):
                 box.insertItem(0, current)
                 i = 0
             box.setCurrentIndex(i)
+            box.setEnabled(not splits)
             box.setAccessibleName(f'Category for {row.description}, {fmt_date(row.date)}')
-            box.setToolTip(current + '\n' + ('Reviewed by you. ' if row.category_reviewed else 'Not yet reviewed. ')
-                           + (row.category_reason or 'Older category; no original decision was recorded.'))
+            if splits:
+                leg_lines = "\n".join(
+                    f"  • {leg['category']}: {fmt_money(float(leg['amount']), signed=True)}"
+                    + (f" — {leg['note']}" if leg.get("note") else "")
+                    for leg in splits)
+                box.setToolTip(f"Split across {len(splits)} categories (use Split… or press Enter to edit):\n{leg_lines}")
+            else:
+                box.setToolTip(current + '\n' + ('Reviewed by you. ' if row.category_reviewed else 'Not yet reviewed. ')
+                               + (row.category_reason or 'Older category; no original decision was recorded.'))
             box.setProperty("tx_id", int(row["id"]))
             box.setProperty("previous", current)
+            box.setProperty("is_split", bool(splits))
             box._ledger = self.store
 
     def _category_editor(self, row) -> QComboBox:
@@ -1127,6 +1224,11 @@ class TransactionsPage(QWidget):
         if row >= 0:
             box = self.table.cellWidget(row, self.CAT_COL)
             if box is not None and not sip.isdeleted(box):
+                if box.property("is_split"):
+                    tx_id = box.property("tx_id")
+                    if tx_id is not None:
+                        self._edit_transaction_splits(int(tx_id))
+                    return
                 box.setFocus(Qt.FocusReason.ShortcutFocusReason)
                 box.showPopup()
 
@@ -1160,6 +1262,15 @@ class TransactionsPage(QWidget):
                 self.refresh()
                 return
             row = rows.iloc[0]
+            note_action = menu.addAction("Edit note…" if str(row.get("note") or "").strip() else "Add note…")
+            note_action.triggered.connect(lambda _checked=False, tx_id=ids[0]:
+                self._for_store(menu_store, lambda: self._edit_transaction_note(tx_id)))
+            if abs(float(row["amount"])) >= 0.01:
+                has_split = bool(parse_splits(row.get("splits", "")))
+                split_action = menu.addAction("Edit split…" if has_split else "Split transaction…")
+                split_action.triggered.connect(lambda _checked=False, tx_id=ids[0]:
+                    self._for_store(menu_store, lambda: self._edit_transaction_splits(tx_id)))
+            menu.addSeparator()
             if row["amount"] > 0 and row["category"] not in PERSONAL_EXCLUSIONS:
                 action = menu.addAction("Edit reimbursement…" if row.get("business_reimbursement", 0) > 0
                                         else "Separate reimbursement…")
@@ -1241,6 +1352,69 @@ class TransactionsPage(QWidget):
         else:
             self.main.status("Reimbursement split removed. The full deposit counts as personal income.")
 
+    def _edit_selected_note(self) -> None:
+        ids = self._selected_ids()
+        if len(ids) == 1:
+            self._edit_transaction_note(ids[0])
+
+    def _edit_transaction_note(self, tx_id: int) -> None:
+        from .split_dialog import EditNoteDialog
+        dialog = None
+        dialog_store = self.store
+        try:
+            row = self._fresh_rows([tx_id]).iloc[0]
+            dialog = EditNoteDialog(str(row["description"]), row["date"], float(row["amount"]),
+                                    str(row.get("note") or ""), self)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            if self.store is not dialog_store:
+                raise ValueError("The ledger changed while this dialog was open. Select the transaction again.")
+            note = dialog.note_text()
+            self.store.set_transaction_note(tx_id, note)
+        except Exception as e:
+            self._refresh_after_action()
+            self._show_action_error("Could not save note", e)
+            return
+        finally:
+            if dialog is not None:
+                dialog.deleteLater()
+        self._refresh_after_action()
+        self.main.status("Transaction note saved." if note else "Transaction note cleared.")
+
+    def _edit_selected_split(self) -> None:
+        ids = self._selected_ids()
+        if len(ids) == 1:
+            self._edit_transaction_splits(ids[0])
+
+    def _edit_transaction_splits(self, tx_id: int) -> None:
+        from .split_dialog import SplitTransactionDialog
+        dialog = None
+        dialog_store = self.store
+        try:
+            row = self._fresh_rows([tx_id]).iloc[0]
+            existing = self.store.transaction_splits(tx_id)
+            dialog = SplitTransactionDialog(
+                str(row["description"]), row["date"], float(row["amount"]),
+                str(row["category"]), self._cats, existing, self)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            if self.store is not dialog_store:
+                raise ValueError("The ledger changed while this dialog was open. Select the transaction again.")
+            new_splits = dialog.splits()
+            self.store.set_transaction_splits(tx_id, new_splits)
+        except Exception as e:
+            self._refresh_after_action()
+            self._show_action_error("Could not save transaction split", e)
+            return
+        finally:
+            if dialog is not None:
+                dialog.deleteLater()
+        self._refresh_after_action()
+        if new_splits:
+            self.main.status(f"Split saved across {len(new_splits)} categories. Bank amount unchanged.")
+        else:
+            self.main.status("Transaction split removed.")
+
     def _review_uncategorized(self) -> None:
         dlg = None
         try:
@@ -1281,6 +1455,7 @@ class TransactionsPage(QWidget):
     def _recategorize(self, tx_ids: list[int], category: str) -> None:
         if not tx_ids or not category:
             return
+        before_attention = int(needs_attention(self._df).sum()) if not self._df.empty else 0
         try:
             self._fresh_rows(tx_ids)
             result = self.store.review_transactions(tx_ids, category,
@@ -1290,16 +1465,21 @@ class TransactionsPage(QWidget):
             self._show_action_error('Could not finish category review', exc)
             return
         self._refresh_after_action()
+        after_attention = int(needs_attention(self._df).sum()) if not self._df.empty else 0
         tail = (' Remembered for future imports.' if result['remembered'] else
                 ' Applies only to these transactions.')
         message = f"Reviewed {result['reviewed']} transactions as “{category}”." + tail
         self.learned_lbl.setText(message)
-        self.main.status(message)
+        if before_attention > 0 and after_attention == 0:
+            self.main.status("0 needing review. Doug is quietly impressed and slightly suspicious.")
+        else:
+            self.main.status(message)
 
     def _confirm_selected(self):
         ids = self._selected_ids()
         if not ids:
             return
+        before_attention = int(needs_attention(self._df).sum()) if not self._df.empty else 0
         try:
             self._fresh_rows(ids)
             result = self.store.review_transactions(ids, remember=False)
@@ -1307,9 +1487,13 @@ class TransactionsPage(QWidget):
             self._show_action_error('Could not confirm categories', exc)
             return
         self._refresh_after_action()
+        after_attention = int(needs_attention(self._df).sum()) if not self._df.empty else 0
         message = f"Confirmed {result['reviewed']} transaction categories. Future import rules unchanged."
         self.learned_lbl.setText(message)
-        self.main.status(message)
+        if before_attention > 0 and after_attention == 0:
+            self.main.status("0 needing review. Doug is quietly impressed and slightly suspicious.")
+        else:
+            self.main.status(message)
 
     def _explain_selected(self):
         ids = self._selected_ids()
@@ -1330,6 +1514,17 @@ class TransactionsPage(QWidget):
                 if pd.notna(row.get(key)):
                     html += f'<p>{label}: {escape(fmt_date(row[key]))}</p>'
             html += f'<p>Bank reference: {escape(str(row.get("source_reference") or "Not recorded"))}</p>'
+            note_text = str(row.get("note") or "").strip()
+            if note_text:
+                html += f'<p><b>Note:</b> {escape(note_text)}</p>'
+            splits = parse_splits(row.get("splits", ""))
+            if splits:
+                items = "".join(
+                    f"<li><b>{escape(str(leg['category']))}</b>: {escape(money_exact(float(leg['amount']), signed=True))}"
+                    + (f" — {escape(str(leg['note']))}" if leg.get("note") else "")
+                    + "</li>"
+                    for leg in splits)
+                html += f"<h3>Category split</h3><ul>{items}</ul>"
             balances = transaction_balances(self.store)
             if ids[0] in balances.index:
                 balance = balances.loc[ids[0]]

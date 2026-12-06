@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 import hashlib
 import json
@@ -78,7 +78,8 @@ def _insert(store, key, local, record, chain):
     return store.con.execute("SELECT id FROM transactions WHERE import_hash=?", (identity,)).fetchone()[0]
 
 
-def apply_batch(store, item, start, pages, *, new_account=None, loan_balances=None, loan_activity=None):
+def apply_batch(store, item, start, pages, *, new_account=None, loan_balances=None,
+                loan_activity=None, account_balances=None, synced_at=None):
     """Commit a complete set of pages and its cursor together. Return posted changes."""
     if not pages or any(p['has_more'] != (i < len(pages)-1) for i, p in enumerate(pages)):
         raise ValueError("Expected a complete ordered sync batch.")
@@ -133,6 +134,34 @@ def apply_batch(store, item, start, pages, *, new_account=None, loan_balances=No
                 if not amount.is_finite() or amount < 0:
                     raise ValueError('Invalid loan principal balance.')
                 store.import_snapshots(loans[remote], [(day, float(amount))], _commit=False)
+        if account_balances is not None or synced_at is not None:
+            stamp = synced_at or datetime.now().astimezone().isoformat(timespec='seconds')
+            for remote, local in accounts.items():
+                bal = (account_balances or {}).get(remote)
+                if isinstance(bal, dict):
+                    con.execute("""INSERT INTO bank_balances(account_id,current,available,as_of,synced_at)
+                        VALUES (?,?,?,?,?)
+                        ON CONFLICT(account_id) DO UPDATE SET
+                            current=excluded.current, available=excluded.available,
+                            as_of=excluded.as_of, synced_at=excluded.synced_at""",
+                        (local, bal.get('current'), bal.get('available'), bal.get('as_of'), stamp))
+                    cur_val = bal.get('current')
+                    if cur_val is not None and store.auto_sync_balance(local):
+                        try:
+                            cur_dec = Decimal(str(cur_val))
+                            if cur_dec.is_finite():
+                                acct_row = con.execute("SELECT type FROM accounts WHERE id=?", (local,)).fetchone()
+                                if acct_row is not None:
+                                    stored_bal = -float(cur_dec) if acct_row['type'] == 'credit' else float(cur_dec)
+                                    day_str = str(bal.get('as_of') or stamp)[:10]
+                                    store.import_snapshots(local, [(date.fromisoformat(day_str), stored_bal)], _commit=False)
+                        except (ValueError, ArithmeticError):
+                            pass
+                else:
+                    con.execute("""INSERT INTO bank_balances(account_id,current,available,as_of,synced_at)
+                        VALUES (?,NULL,NULL,NULL,?)
+                        ON CONFLICT(account_id) DO UPDATE SET synced_at=excluded.synced_at""",
+                        (local, stamp))
         accounts = {remote: local for remote, local in accounts.items() if remote not in loans}
         changes = [r for p in pages for group in ('added','modified') for r in p[group]
                    if r['account_id'] in accounts]
@@ -172,9 +201,10 @@ def apply_batch(store, item, start, pages, *, new_account=None, loan_balances=No
                     if tuple(previous)[:4] != incoming:
                         protected = con.execute('''
                             SELECT 1 FROM business_reimbursements WHERE transaction_id=?
+                            UNION ALL SELECT 1 FROM transaction_splits WHERE transaction_id=?
                             UNION ALL SELECT 1 FROM goal_activity WHERE transaction_id=?
                                 OR transaction_hash=(SELECT import_hash FROM transactions WHERE id=?)
-                        ''', (row_id, row_id, row_id)).fetchone()
+                        ''', (row_id, row_id, row_id, row_id)).fetchone()
                         if origin == 'csv' or protected:
                             status = 'review correction'
                         else:
@@ -216,6 +246,7 @@ def review_queue(store):
     return [dict(row) for row in store.con.execute("""
         SELECT e.*, a.local, accounts.name AS account_name, t.date, t.description, t.amount,
                EXISTS(SELECT 1 FROM business_reimbursements WHERE transaction_id=t.id)
+               OR EXISTS(SELECT 1 FROM transaction_splits WHERE transaction_id=t.id)
                OR EXISTS(SELECT 1 FROM goal_activity WHERE transaction_id=t.id
                          OR transaction_hash=t.import_hash) AS allocated
         FROM bank_entries e JOIN bank_accounts a ON e.item=a.item AND e.remote_account=a.remote

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import time
 
 from PyQt6.QtCore import Qt, QSignalBlocker, QTimer
 from PyQt6.QtGui import QAction, QActionGroup, QColor, QGuiApplication, QIcon, QKeySequence, QPixmap
@@ -139,12 +140,26 @@ class MainWindow(QMainWindow):
         hl.setContentsMargins(18, 10, 18, 10)
         title = QLabel("Financing with Doug")
         title.setObjectName("appTitle")
+        self._title_clicks = 0
+        self._title_click_at = 0.0
+        self._casino_mode = False
+        self._bind_left_clicks(title, self._on_title_click)
+        self.app_title_label = title
         from .. import __version__
         ver = QLabel(f"v{__version__}")
         ver.setObjectName("appTag")
+        # Easter egg: Doug has opinions, and clicking the version number is a
+        # harmless place to keep them.
+        ver.setCursor(Qt.CursorShape.PointingHandCursor)
+        ver.setToolTip("Ask Doug something")
+        self._bind_left_clicks(ver, self._doug_says)
         self.version_label = ver
         self.header_nw = QLabel("")
         self.header_nw.setObjectName("appTag")
+        self._nw_clicks = 0
+        self._nw_click_at = 0.0
+        self._bind_left_clicks(self.header_nw, self._on_networth_click)
+        self._undo_streak = 0
 
         # Simple / Everything. The app has grown a lot of controls that are
         # genuinely useful to the person who built it and pure noise to the
@@ -262,6 +277,9 @@ class MainWindow(QMainWindow):
         ]
         dashboard, accounts, transactions, recurring, insights, goals, forecast, progress, calendar = self.pages
         self.dashboard_page = dashboard
+        self.forecast_page = forecast
+        for nw_widget in (dashboard.card_nw, *dashboard.card_nw.findChildren(QLabel)):
+            self._bind_left_clicks(nw_widget, self._on_networth_click)
         plan = PlanPage(store, self)
         self.pages.append(plan)
         self.dashboard_tabs = QTabWidget()
@@ -312,10 +330,11 @@ class MainWindow(QMainWindow):
                             QSizePolicy.Policy.Ignored)
         # Name each page's scroll area, and take it out of the Tab order when the
         # page has controls to Tab to (see tidy_scroll_focus).
-        for page, label in zip(self.pages, (
+        self._page_labels = dict(zip(self.pages, (
                 "Overview", "Balances", "Transactions", "Detected bills and pay",
                 "Spending", "Goals", "Projection", "Track record", "Calendar",
-                "Monthly budget")):
+                "Monthly budget")))
+        for page, label in self._page_labels.items():
             for area in page.findChildren(QScrollArea):
                 tidy_scroll_focus(area, f"{label} page" if area.parentWidget() is page
                                   else f"{label} panel")
@@ -348,8 +367,14 @@ class MainWindow(QMainWindow):
             tabs.currentChanged.connect(
                 lambda _index, host=tabs: self.refresh_current()
                 if self.stack.currentWidget() is host else None)
+        from .doug_clippy import DougClippy
+        self.doug_clippy = DougClippy(self)
+        self.doug_clippy.dismissed.connect(lambda: self.set_doug_assistant(False))
+
         self.nav.setCurrentRow(0)
         self.statusBar().showMessage(f"Database: {store.path}")
+        if self._settings.value("doug_assistant", False, type=bool):
+            QTimer.singleShot(0, lambda: self.set_doug_assistant(True, greet=True))
         # On a first run the keyboard starts on the step to take. Left alone it
         # starts on the header's Import button, which reads as step one even before
         # there is an account to import into.
@@ -500,6 +525,9 @@ class MainWindow(QMainWindow):
             restyle = getattr(page, "restyle", None)
             if restyle is not None:
                 restyle()
+        if hasattr(self, "doug_clippy"):
+            self.doug_clippy.bubble.update()
+            self.doug_clippy.avatar.update()
         self.refresh_current()
 
     # ---------------------------------------------------------------
@@ -533,6 +561,10 @@ class MainWindow(QMainWindow):
                             "plain language, that can leave this app")
         a_report.triggered.connect(self.save_month_report)
         m_file.addAction(a_report)
+        self.a_export_csv = QAction("Export transactions to CSV…", self)
+        self.a_export_csv.setToolTip("Save your categorized ledger, notes, and splits to a CSV spreadsheet")
+        self.a_export_csv.triggered.connect(self.export_transactions_csv)
+        m_file.addAction(self.a_export_csv)
         a_backup = QAction("Back up data…", self)
         a_backup.setToolTip("Save a complete copy of the current database")
         a_backup.triggered.connect(self.backup_data)
@@ -564,6 +596,11 @@ class MainWindow(QMainWindow):
         self.a_redo.triggered.connect(self.redo)
         m_edit.addAction(self.a_undo)
         m_edit.addAction(self.a_redo)
+        m_edit.addSeparator()
+        self.a_learned_rules = QAction("Learned category rules…", self)
+        self.a_learned_rules.setToolTip("View, edit, delete, or retroactively apply learned merchant rules")
+        self.a_learned_rules.triggered.connect(self.open_learned_rules)
+        m_edit.addAction(self.a_learned_rules)
         # The menu can be opened after a change made from a page that did not
         # route back through refresh_header, so it re-reads the stack on the
         # way open rather than trusting it was told.
@@ -602,6 +639,12 @@ class MainWindow(QMainWindow):
         colors.addSeparator()
         colors.addAction("Restore theme colors", self._reset_line_colors)
         colors.aboutToShow.connect(self._show_line_colors)
+        m_view.addSeparator()
+        self.a_doug_assistant = QAction("Doug assistant", self, checkable=True)
+        self.a_doug_assistant.setToolTip(
+            "Show or hide Clippy Doug, the orangutan financial supervisor")
+        self.a_doug_assistant.triggered.connect(self.set_doug_assistant)
+        m_view.addAction(self.a_doug_assistant)
         self._sync_view_menu()
 
         m_help = self.menuBar().addMenu("&Help")
@@ -648,6 +691,23 @@ class MainWindow(QMainWindow):
         if page is not None:
             page.refresh()
         self.refresh_header()
+        if hasattr(self, "doug_clippy") and self.doug_clippy.isVisible():
+            self.doug_clippy.on_page_changed(self._page_labels.get(page, "Overview"))
+
+    def set_doug_assistant(self, enabled: bool, *, greet: bool = True) -> None:
+        """Toggle Clippy Doug (cartoon orangutan in thick glasses)."""
+        on = bool(enabled)
+        self._settings.setValue("doug_assistant", on)
+        if hasattr(self, "a_doug_assistant"):
+            with QSignalBlocker(self.a_doug_assistant):
+                self.a_doug_assistant.setChecked(on)
+        if hasattr(self, "doug_clippy"):
+            self.doug_clippy.set_active(on, greet=greet)
+
+    def closeEvent(self, event) -> None:
+        if hasattr(self, "doug_clippy"):
+            self.doug_clippy.shutdown()
+        super().closeEvent(event)
 
     def refresh_header(self) -> None:
         st = headline_stats(self.store)
@@ -759,6 +819,14 @@ class MainWindow(QMainWindow):
         if self.bank_pilot:
             self.bank_pilot.update()
         self.refresh_current()
+        if direction == "undo":
+            self._undo_streak += 1
+            if self._undo_streak >= 3:
+                self._undo_streak = 0
+                self.status(f"{verb} “{label}”. Doug saw nothing. As far as Doug is concerned, none of that happened.")
+                return
+        else:
+            self._undo_streak = 0
         self.status(f"{verb} “{label}”. "
                     f"{'Ctrl+Shift+Z puts it back.' if direction == 'undo' else ''}")
 
@@ -956,6 +1024,40 @@ class MainWindow(QMainWindow):
         self.banner_bar.setVisible(True)
 
     # ---------------- month in review ----------------
+    def export_transactions_csv(self) -> None:
+        from datetime import date
+        from PyQt6.QtWidgets import QFileDialog
+        from ..export import export_transactions_csv
+
+        if not self.store.has_transactions():
+            QMessageBox.information(
+                self, "Nothing to export yet",
+                "Import transactions first — there is nothing in the ledger to export.")
+            return
+        default = Path.home() / f"doug-transactions-{date.today():%Y-%m-%d}.csv"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export transactions to CSV", str(default), "CSV spreadsheet (*.csv)")
+        if not path:
+            return
+        try:
+            count = export_transactions_csv(self.store, path, expand_splits=True)
+        except Exception as e:
+            QMessageBox.warning(self, "Couldn't export CSV", str(e))
+            return
+        self.status(f"Exported {count:,} transaction row{'s' if count != 1 else ''} to {path}")
+
+    def open_learned_rules(self) -> None:
+        from .rules_dialog import LearnedRulesDialog
+        from .transactions import all_categories
+        dlg = LearnedRulesDialog(self.store, all_categories(self.store), self)
+        try:
+            dlg.exec()
+        finally:
+            changed = dlg.changed
+            dlg.deleteLater()
+        if changed:
+            self.refresh_current()
+
     def backup_data(self) -> None:
         from datetime import date
         from PyQt6.QtWidgets import QFileDialog
@@ -1042,6 +1144,76 @@ class MainWindow(QMainWindow):
             self.refresh_current()
             self.status("Database cleared. Ctrl+Z undoes this.")
 
+    @staticmethod
+    def _bind_left_clicks(widget: QWidget, callback) -> None:
+        """Count every rapid left-click, including Qt's MouseButtonDblClick."""
+        def _handler(ev) -> None:
+            if ev.button() == Qt.MouseButton.LeftButton:
+                callback()
+        widget.mousePressEvent = _handler
+        widget.mouseDoubleClickEvent = _handler
+
+    def _on_title_click(self) -> None:
+        now = time.monotonic()
+        if now - self._title_click_at > 2.5:
+            self._title_clicks = 0
+        self._title_click_at = now
+        self._title_clicks += 1
+        if self._title_clicks >= 5:
+            self._title_clicks = 0
+            self._casino_mode = not self._casino_mode
+            self.forecast_tabs.setTabText(0, "The Casino" if self._casino_mode else "Projection")
+            if hasattr(self, "forecast_page") and hasattr(self.forecast_page, "set_casino_mode"):
+                self.forecast_page.set_casino_mode(self._casino_mode)
+            self.status(
+                "Doug has reopened the casino. (Monte Carlo projection renamed for this session.)"
+                if self._casino_mode else
+                "The casino is closed. Back to dignified stochastic projection."
+            )
+
+    def _on_networth_click(self) -> None:
+        now = time.monotonic()
+        if now - self._nw_click_at > 1.5:
+            self._nw_clicks = 0
+        self._nw_click_at = now
+        self._nw_clicks += 1
+        if self._nw_clicks >= 3:
+            self._nw_clicks = 0
+            from .doug_says import launch_banana_rain
+            nw = headline_stats(self.store)["networth"]
+            bananas = int(round(abs(nw) / 0.25))
+            if nw >= 0:
+                self.status(f"Doug reports your net worth is approximately {bananas:,} Cavendish bananas (at $0.25 each).")
+            else:
+                self.status(f"Doug reports your net worth is roughly −{bananas:,} Cavendish bananas. Doug recommends not eating the collateral.")
+            launch_banana_rain(self)
+
+    def _doug_says(self) -> None:
+        from html import escape
+        from .doug_says import doug_fact, launch_banana_rain
+        while True:
+            fact = doug_fact()
+            if "banana" in fact.casefold():
+                launch_banana_rain(self)
+            box = QMessageBox(self)
+            box.setWindowTitle("Doug says")
+            box.setTextFormat(Qt.TextFormat.RichText)
+            box.setText(f"<p style='min-width:320px'>{escape(fact)}</p>")
+            again = box.addButton("Ask again", QMessageBox.ButtonRole.ActionRole)
+            clippy_on = hasattr(self, "doug_clippy") and self.doug_clippy.isVisible()
+            clippy_btn = box.addButton(
+                "Hide Clippy Doug" if clippy_on else "Summon Clippy Doug",
+                QMessageBox.ButtonRole.ActionRole,
+            )
+            ok = box.addButton(QMessageBox.StandardButton.Ok)
+            box.setDefaultButton(ok)
+            box.exec()
+            if box.clickedButton() is clippy_btn:
+                self.set_doug_assistant(not clippy_on, greet=not clippy_on)
+                break
+            if box.clickedButton() is not again:
+                break
+
     def show_guide(self) -> None:
         from .guide import show_guide
         show_guide(self)
@@ -1062,6 +1234,7 @@ class MainWindow(QMainWindow):
 
     def _about(self) -> None:
         from .. import __author__, __version__
+        from .doug_says import OriginalModelDialog
         box = QMessageBox(self)
         box.setWindowTitle("About Doug")
         box.setTextFormat(Qt.TextFormat.RichText)
@@ -1074,7 +1247,12 @@ class MainWindow(QMainWindow):
             f"explore forecasts based on your own history.</p>"
             f"<p style='color:{theme.MUTED}'>Help → Getting started explains the "
             f"workflow; Help → Methodology explains the model.</p>")
+        orig = box.addButton("Try Doug's 2024 model…", QMessageBox.ButtonRole.ActionRole)
+        ok = box.addButton(QMessageBox.StandardButton.Ok)
+        box.setDefaultButton(ok)
         box.exec()
+        if box.clickedButton() is orig:
+            OriginalModelDialog(self).exec()
 
     def _methodology(self) -> None:
         box = QMessageBox(self)

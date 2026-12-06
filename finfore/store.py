@@ -121,6 +121,13 @@ CREATE TABLE IF NOT EXISTS bank_accounts (
     local INTEGER NOT NULL UNIQUE REFERENCES accounts(id) ON DELETE CASCADE,
     PRIMARY KEY(item, remote)
 );
+CREATE TABLE IF NOT EXISTS bank_balances (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    current REAL,
+    available REAL,
+    as_of TEXT,
+    synced_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS loan_feed_cursor (
     item TEXT NOT NULL, remote TEXT NOT NULL, cursor TEXT NOT NULL,
     PRIMARY KEY(item, remote),
@@ -148,6 +155,14 @@ CREATE TABLE IF NOT EXISTS business_reimbursements (
     transaction_id INTEGER PRIMARY KEY REFERENCES transactions(id) ON DELETE CASCADE,
     amount REAL NOT NULL CHECK(amount >= 0)
 );
+CREATE TABLE IF NOT EXISTS transaction_splits (
+    id INTEGER PRIMARY KEY,
+    transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+    category TEXT NOT NULL,
+    amount REAL NOT NULL,
+    note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_tx_splits_tx ON transaction_splits(transaction_id);
 CREATE TABLE IF NOT EXISTS recurring (
     id INTEGER PRIMARY KEY,
     key TEXT NOT NULL UNIQUE,
@@ -272,7 +287,8 @@ class Store:
                 ('category_reviewed', 'INTEGER NOT NULL DEFAULT 0'), ('category_reviewed_at', 'TEXT'),
                 ('transaction_date', 'TEXT'), ('posting_date', 'TEXT'),
                 ('source_reference', "TEXT NOT NULL DEFAULT ''"),
-                ('date_basis', "TEXT NOT NULL DEFAULT 'legacy'")],
+                ('date_basis', "TEXT NOT NULL DEFAULT 'legacy'"),
+                ('note', "TEXT NOT NULL DEFAULT ''")],
             'accounts': [('allow_overdraft', 'INTEGER NOT NULL DEFAULT 0')],
             'category_feedback': [('remember', 'INTEGER NOT NULL DEFAULT 1'),
                 ('transaction_id', 'INTEGER REFERENCES transactions(id) ON DELETE SET NULL'),
@@ -443,7 +459,7 @@ class Store:
                              (account_id,))
             self.con.executemany("DELETE FROM settings WHERE key=?",
                                  [(f'{name}:{account_id}',) for name in
-                                  ('import_map', 'import_report', 'prehistory')])
+                                  ('import_map', 'import_report', 'prehistory', 'auto_sync_balance')])
             self.con.executemany(
                 "INSERT INTO settings(key,value) VALUES (?,?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -587,6 +603,14 @@ class Store:
             raise ValueError(f"unknown prehistory mode: {mode}")
         self.set_setting(f"prehistory:{account_id}", mode)
 
+    def auto_sync_balance(self, account_id: int) -> bool:
+        """Whether bank sync should automatically update this account's balance anchor."""
+        return bool(self.get_setting(f"auto_sync_balance:{account_id}", False))
+
+    @undoable("Change automatic balance sync")
+    def set_auto_sync_balance(self, account_id: int, enabled: bool) -> None:
+        self.set_setting(f"auto_sync_balance:{account_id}", bool(enabled))
+
     # ---------------- import mappings ----------------
     @undoable("Save import settings")
     def save_import_mapping(self, account_id: int, mapping: dict) -> None:
@@ -659,7 +683,8 @@ class Store:
         q = ("SELECT t.id, t.account_id, t.date, t.description, t.amount, t.category, "
              "COALESCE(b.amount, 0.0) AS business_reimbursement, "
              "t.category_source,t.category_reason,t.category_reviewed,t.category_reviewed_at, "
-             "t.transaction_date,t.posting_date,t.source_reference,t.date_basis "
+             "t.transaction_date,t.posting_date,t.source_reference,t.date_basis, "
+             "t.note "
              "FROM transactions t LEFT JOIN business_reimbursements b "
              "ON b.transaction_id=t.id")
         params: tuple = ()
@@ -675,8 +700,106 @@ class Store:
         df["date"] = pd.to_datetime(df["date"], format="ISO8601", errors="coerce")
         for col in ('transaction_date', 'posting_date'):
             df[col] = pd.to_datetime(df[col], format='ISO8601', errors='coerce')
+        if "note" not in df:
+            df["note"] = ""
+        else:
+            df["note"] = df["note"].fillna("").astype(str)
+        splits_map = self.transaction_splits()
+        if df.empty or not splits_map:
+            df["splits"] = pd.Series([""] * len(df), index=df.index, dtype="object")
+        else:
+            df["splits"] = [
+                json.dumps(splits_map[int(tid)], separators=(",", ":")) if int(tid) in splits_map else ""
+                for tid in df["id"]
+            ]
         return _numeric(df, id="int64", account_id="int64", amount="float64",
                         business_reimbursement="float64", category_reviewed='int64')
+
+    def transaction_splits(self, transaction_id: int | None = None):
+        """Return split legs for one transaction (list) or all split transactions (dict)."""
+        if transaction_id is not None:
+            rows = self.con.execute(
+                "SELECT category, amount, note FROM transaction_splits "
+                "WHERE transaction_id=? ORDER BY id", (int(transaction_id),)).fetchall()
+            return [{"category": str(r["category"]), "amount": float(r["amount"]),
+                     "note": str(r["note"] or "")} for r in rows]
+        rows = self.con.execute(
+            "SELECT transaction_id, category, amount, note FROM transaction_splits "
+            "ORDER BY transaction_id, id").fetchall()
+        out: dict[int, list[dict]] = {}
+        for r in rows:
+            out.setdefault(int(r["transaction_id"]), []).append(
+                {"category": str(r["category"]), "amount": float(r["amount"]),
+                 "note": str(r["note"] or "")})
+        return out
+
+    @undoable("Edit transaction note")
+    def set_transaction_note(self, transaction_id: int, note: str) -> None:
+        text = str(note or "").strip()
+        if len(text) > 500:
+            raise ValueError("Keep transaction notes to 500 characters or fewer.")
+        cur = self.con.execute("UPDATE transactions SET note=? WHERE id=?",
+                               (text, int(transaction_id)))
+        if cur.rowcount == 0:
+            raise ValueError("This transaction no longer exists.")
+        self.con.commit()
+
+    @undoable("Split transaction")
+    def set_transaction_splits(self, transaction_id: int, splits: list[dict]) -> None:
+        """Split a transaction across multiple categories without changing its bank amount.
+
+        Passing an empty list removes the split and returns the transaction to
+        ordinary single-category tracking.
+        """
+        tx_id = int(transaction_id)
+        row = self.con.execute("SELECT amount, category FROM transactions WHERE id=?",
+                               (tx_id,)).fetchone()
+        if row is None:
+            raise ValueError("This transaction no longer exists.")
+        parent_amount = round(float(row["amount"]), 2)
+        if not splits:
+            with self.con:
+                self.con.execute("DELETE FROM transaction_splits WHERE transaction_id=?", (tx_id,))
+                self.con.execute(
+                    "UPDATE transactions SET category_reason=? WHERE id=? AND category_reason LIKE 'Split across %'",
+                    ("Split removed.", tx_id))
+            return
+        if len(splits) < 2:
+            raise ValueError("A split needs at least two category lines (or remove the split).")
+        if abs(parent_amount) < 0.01:
+            raise ValueError("Zero-dollar transactions cannot be split.")
+        cleaned: list[tuple[str, float, str]] = []
+        total = 0.0
+        for item in splits:
+            cat = str(item.get("category") or "").strip()
+            if not cat or len(cat) > 120:
+                raise ValueError("Choose a category between 1 and 120 characters for every split.")
+            try:
+                amt = round(float(item.get("amount")), 2)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Enter a valid dollar amount for every split.") from exc
+            if not math.isfinite(amt) or abs(amt) < 0.01:
+                raise ValueError("Every split amount must be non-zero.")
+            if (parent_amount < 0 and amt > 0) or (parent_amount > 0 and amt < 0):
+                raise ValueError("Every split must have the same sign as the bank transaction.")
+            leg_note = str(item.get("note") or "").strip()[:300]
+            cleaned.append((cat, amt, leg_note))
+            total = round(total + amt, 2)
+        if abs(total - parent_amount) >= 0.005:
+            raise ValueError(
+                f"Split amounts ({total:+.2f}) must add up to the transaction amount ({parent_amount:+.2f}).")
+        primary_cat = max(cleaned, key=lambda item: abs(item[1]))[0]
+        stamp = datetime.now().isoformat(timespec="microseconds")
+        reason = f"Split across {len(cleaned)} categories."
+        with self.con:
+            self.con.execute("DELETE FROM transaction_splits WHERE transaction_id=?", (tx_id,))
+            self.con.executemany(
+                "INSERT INTO transaction_splits(transaction_id, category, amount, note) VALUES (?,?,?,?)",
+                [(tx_id, cat, amt, note) for cat, amt, note in cleaned])
+            self.con.execute(
+                "UPDATE transactions SET category=?, category_source='manual', "
+                "category_reason=?, category_reviewed=1, category_reviewed_at=? WHERE id=?",
+                (primary_cat, reason, stamp, tx_id))
 
     @undoable('Import bank CSV')
     def apply_csv_import(self, account_id, df, repairs, mapping, report):
@@ -922,6 +1045,107 @@ class Store:
                             WHERE remember=1 GROUP BY norm_key)""").fetchall()
         return {r["norm_key"]: r["new_category"] for r in rows}
 
+    def learned_rule_rows(self) -> list[dict]:
+        """Active learned merchant rules with sample descriptions and match counts."""
+        from collections import Counter
+        from .categorize import BUSINESS_CATEGORY
+        from .learning import feedback_key
+
+        rows = self.con.execute(
+            """SELECT norm_key, description, new_category, created_at
+               FROM category_feedback
+               WHERE id IN (SELECT MAX(id) FROM category_feedback
+                            WHERE remember=1 GROUP BY norm_key)
+               ORDER BY norm_key""").fetchall()
+        tx = self.transactions()
+        counts: Counter[str] = Counter()
+        if not tx.empty:
+            for desc, amt in zip(tx["description"], tx["amount"]):
+                counts[feedback_key(str(desc), float(amt))] += 1
+        out: list[dict] = []
+        for r in rows:
+            cat = str(r["new_category"])
+            if cat == BUSINESS_CATEGORY:
+                continue
+            key = str(r["norm_key"])
+            pattern, _, sign = key.rpartition("|")
+            out.append({
+                "norm_key": key,
+                "pattern": pattern or key,
+                "direction": "Income" if sign == "+" else "Expense",
+                "description": str(r["description"] or ""),
+                "category": cat,
+                "updated_at": str(r["created_at"] or ""),
+                "matches": int(counts.get(key, 0)),
+            })
+        return out
+
+    @undoable("Update learned rule")
+    def set_learned_rule(self, norm_key: str, category: str, description: str = "") -> None:
+        from .categorize import BUSINESS_CATEGORY
+        cat = str(category or "").strip()
+        if not cat or len(cat) > 120:
+            raise ValueError("Choose a category between 1 and 120 characters.")
+        if cat == BUSINESS_CATEGORY:
+            raise ValueError("Business (reimbursable) is always per transaction, not a learned rule.")
+        key = str(norm_key or "").strip()
+        if not key:
+            raise ValueError("Rule pattern is required.")
+        old_row = self.con.execute(
+            "SELECT description, amount, new_category FROM category_feedback "
+            "WHERE norm_key=? ORDER BY id DESC LIMIT 1", (key,)).fetchone()
+        sign_amount = 1.0 if key.endswith("|+") else -1.0
+        desc = description or (str(old_row["description"]) if old_row else key.rpartition("|")[0])
+        old_cat = str(old_row["new_category"]) if old_row else ""
+        amt = float(old_row["amount"]) if old_row else sign_amount
+        with self.con:
+            self._write_category_feedback([{
+                "norm_key": key,
+                "description": desc,
+                "amount": amt,
+                "old_category": old_cat,
+                "new_category": cat,
+                "source": "rule_editor",
+                "remember": 1,
+            }])
+
+    @undoable("Delete learned rule")
+    def forget_learned_rule(self, norm_key: str) -> None:
+        """Stop applying a learned rule while preserving historical feedback rows."""
+        with self.con:
+            self.con.execute(
+                "UPDATE category_feedback SET remember=0 WHERE norm_key=?",
+                (str(norm_key),))
+
+    @undoable("Apply learned rule")
+    def apply_learned_rule(self, norm_key: str, category: str, *, include_reviewed: bool = False) -> int:
+        """Apply a learned rule to matching non-split past transactions."""
+        from .learning import feedback_key
+        cat = str(category or "").strip()
+        if not cat or len(cat) > 120:
+            raise ValueError("Choose a category between 1 and 120 characters.")
+        tx = self.transactions()
+        if tx.empty:
+            return 0
+        target_ids: list[int] = []
+        for row in tx.itertuples(index=False):
+            if getattr(row, "splits", ""):
+                continue
+            if not include_reviewed and getattr(row, "category_reviewed", 0):
+                continue
+            if feedback_key(str(row.description), float(row.amount)) == norm_key and row.category != cat:
+                target_ids.append(int(row.id))
+        if not target_ids:
+            return 0
+        stamp = datetime.now().isoformat(timespec="microseconds")
+        reason = f"Applied learned rule for {norm_key.rpartition('|')[0] or norm_key}."
+        with self.con:
+            self.con.executemany(
+                "UPDATE transactions SET category=?, category_source='manual', "
+                "category_reason=?, category_reviewed=1, category_reviewed_at=? WHERE id=?",
+                [(cat, reason, stamp, tid) for tid in target_ids])
+        return len(target_ids)
+
     @undoable('Review transaction categories')
     def review_transactions(self, tx_ids: list[int], category: str | dict[int, str] | None = None,
                             remember: bool = True) -> dict:
@@ -934,6 +1158,9 @@ class Store:
         rows = rows[rows.id.isin(ids)]
         if set(rows.id) != ids:
             raise ValueError('Some selected transactions no longer exist. Reload and select them again.')
+        if category is not None and "splits" in rows and rows["splits"].astype(bool).any():
+            raise ValueError("One or more selected transactions are split across categories. "
+                             "Edit or remove the split first.")
         choices = category.values() if isinstance(category, dict) else [category] if category is not None else []
         if any(not isinstance(c, str) or not c.strip() or len(c) > 120 for c in choices):
             raise ValueError('Choose a category between 1 and 120 characters.')
@@ -1237,7 +1464,8 @@ class Store:
 
     @undoable("Reset all data")
     def clear_all(self) -> None:
-        for t in ("goal_activity", "snapshots", "business_reimbursements", "transactions", "recurring", "goals", "accounts",
+        for t in ("goal_activity", "snapshots", "business_reimbursements", "transaction_splits",
+                  "transactions", "recurring", "goals", "accounts",
                   "settings", "category_feedback", "events", "checkpoints",
                   "suppressed"):
             self.con.execute(f"DELETE FROM {t}")

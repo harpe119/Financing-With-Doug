@@ -1962,6 +1962,91 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(reused_box.currentIndex(), 0)
         dialog.close()
 
+    def test_doug_easter_eggs_work_without_touching_financial_data(self):
+        from PyQt6.QtWidgets import QMessageBox
+        from finfore.ui import doug_says
+        from finfore.ui.doug_says import BananaRainOverlay, DOUG_FACTS, OriginalModelDialog, doug_fact
+
+        # Non-repeating quote deck covers every fact before reshuffling.
+        doug_says._deck.clear()
+        seen = [doug_fact() for _ in range(len(DOUG_FACTS))]
+        self.assertEqual(len(set(seen)), len(DOUG_FACTS))
+        self.assertNotEqual(doug_fact(), seen[-1])
+
+        self.add_account()
+        self.win.store.add_transactions(pd.DataFrame([dict(
+            account_id=1, date=date.today(), description="LOCAL CAFE", amount=-12.0,
+            category="Misc", import_hash="egg-1")]))
+        self.win.resize(1200, 760)
+        self.win.show()
+        self.win.refresh_header()
+        self.app.processEvents()
+
+        # Clicking the version label opens "Doug says".
+        shown = []
+        with patch.object(QMessageBox, "exec", lambda box: (shown.append(box.windowTitle()), int(QMessageBox.StandardButton.Ok))[1]):
+            QTest.mouseClick(self.win.version_label, Qt.MouseButton.LeftButton)
+        self.assertEqual(shown, ["Doug says"])
+
+        # Triple-clicking net worth (header OR big Dashboard Net worth card,
+        # including Qt's double-click event on rapid clicks) triggers banana rain.
+        QTest.mouseClick(self.win.header_nw, Qt.MouseButton.LeftButton)
+        QTest.mouseDClick(self.win.header_nw, Qt.MouseButton.LeftButton)
+        QTest.mouseClick(self.win.header_nw, Qt.MouseButton.LeftButton)
+        self.assertIn("8,000 Cavendish bananas", self.win.statusBar().currentMessage())
+        overlay = getattr(self.win, "_banana_overlay", None)
+        self.assertIsInstance(overlay, BananaRainOverlay)
+        overlay.repaint()
+        overlay._finish()
+        self.app.processEvents()
+
+        # Also works when triple-clicking the Net worth card on Home → Overview.
+        self.win.statusBar().clearMessage()
+        QTest.mouseClick(self.win.dashboard_page.card_nw.value, Qt.MouseButton.LeftButton)
+        QTest.mouseDClick(self.win.dashboard_page.card_nw.value, Qt.MouseButton.LeftButton)
+        QTest.mouseClick(self.win.dashboard_page.card_nw.value, Qt.MouseButton.LeftButton)
+        self.assertIn("8,000 Cavendish bananas", self.win.statusBar().currentMessage())
+        if getattr(self.win, "_banana_overlay", None) is not None:
+            self.win._banana_overlay._finish()
+            self.app.processEvents()
+
+        # 5 clicks on title toggles Casino Mode on and off.
+        for _ in range(5):
+            QTest.mouseClick(self.win.app_title_label, Qt.MouseButton.LeftButton)
+        self.assertEqual(self.win.forecast_tabs.tabText(0), "The Casino")
+        self.assertEqual(self.win.forecast_page.run_btn.text(), "Spin the wheel")
+        for _ in range(5):
+            QTest.mouseClick(self.win.app_title_label, Qt.MouseButton.LeftButton)
+        self.assertEqual(self.win.forecast_tabs.tabText(0), "Projection")
+        self.assertEqual(self.win.forecast_page.run_btn.text(), "Refresh forecast")
+
+        # Transactions search for "doug" and "bananas", plus Inbox Zero quip.
+        self.win.show_page("Transactions")
+        page = self.win.current_page()
+        page.search.setText("doug")
+        self.assertIn("bank account", page.empty_message.text())
+        page.search.setText("bananas")
+        self.assertIn("field sample", page.empty_message.text())
+        if getattr(self.win, "_banana_overlay", None) is not None:
+            self.win._banana_overlay._finish()
+        page.search.clear()
+        tx_id = int(self.win.store.transactions().iloc[0]["id"])
+        page._recategorize([tx_id], "Dining")
+        self.assertIn("quietly impressed", self.win.statusBar().currentMessage())
+
+        # Original 2024 model dialog renders cleanly and predicts $7.00 every month.
+        orig = OriginalModelDialog(self.win)
+        self.assertIn("$7.00", orig.findChild(QLabel).text())
+        orig.close()
+
+        # 3 consecutive Undos trigger the "Doug saw nothing" quip.
+        page._recategorize([tx_id], "Groceries")
+        page._recategorize([tx_id], "Shopping")
+        self.win.undo()
+        self.win.undo()
+        self.win.undo()
+        self.assertIn("Doug saw nothing", self.win.statusBar().currentMessage())
+
     def test_one_undo_reverts_category_and_learned_correction(self):
         self.add_account()
         self.win.store.add_transactions(pd.DataFrame([dict(
@@ -2958,6 +3043,61 @@ class WorkflowTests(unittest.TestCase):
         text = " ".join(label.text() for label in self.fc.findChildren(QLabel))
         self.assertIn("$500 set aside", text)
         self.assertNotIn("No goals yet", text)
+
+    def test_clippy_orangutan_doug_assistant(self):
+        clippy = self.win.doug_clippy
+        # Off by default so Doug never gets in the way uninvited.
+        self.assertFalse(clippy.isVisible())
+        self.assertFalse(self.win.a_doug_assistant.isChecked())
+
+        # Toggling View → Doug assistant summons the cartoon orangutan + speech bubble.
+        self.win.a_doug_assistant.trigger()
+        self.app.processEvents()
+        self.assertTrue(self.win.a_doug_assistant.isChecked())
+        self.assertTrue(clippy.isVisible())
+        self.assertTrue(clippy.bubble.isVisible())
+        self.assertIn("orangutan", clippy.bubble.body.text().lower())
+
+        # Rendering & animation tick work cleanly in both dark and light themes.
+        clippy.avatar.tick(0.05)
+        clippy.avatar.repaint()
+        clippy.bubble.repaint()
+        self.win.set_appearance("light")
+        self.app.processEvents()
+        clippy.avatar.repaint()
+        clippy.bubble.repaint()
+
+        # Clicking Next cycles Doug's advice; switching to Transactions reacts to uncategorized rows.
+        first_quote = clippy.bubble.body.text()
+        clippy.bubble.next_btn.click()
+        self.assertNotEqual(clippy.bubble.body.text(), first_quote)
+
+        self.add_account()
+        self.win.store.add_transactions(pd.DataFrame([dict(
+            account_id=1, date=date.today(), description="MYSTERY BANANA STAND",
+            amount=-12.50, category="Uncategorized", import_hash="clippy-1",
+        )]))
+        self.win.show_page("Transactions")
+        self.app.processEvents()
+        self.assertIn("1 transaction needing a look", clippy.bubble.body.text())
+        self.win.set_appearance("dark")
+
+        # Dragging stays clamped inside MainWindow bounds.
+        clippy.move_by(QPoint(-10000, -10000))
+        self.assertGreaterEqual(clippy.x(), 0)
+        self.assertGreaterEqual(clippy.y(), 0)
+        clippy.move_by(QPoint(10000, 10000))
+        self.assertLessEqual(clippy.x() + clippy.width(), self.win.width())
+
+        # Closing only the bubble keeps the orangutan avatar visible; Hide Doug dismisses him completely.
+        clippy.bubble.closeRequested.emit()
+        self.assertFalse(clippy.bubble.isVisible())
+        self.assertTrue(clippy.isVisible())
+
+        clippy.bubble.hide_btn.click()
+        self.assertFalse(clippy.isVisible())
+        self.assertFalse(self.win.a_doug_assistant.isChecked())
+        self.assertFalse(clippy._timer.isActive())
 
 
 def run_tests():

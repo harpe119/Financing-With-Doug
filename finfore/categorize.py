@@ -8,6 +8,7 @@ Two mechanisms:
 """
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from functools import lru_cache
@@ -104,16 +105,64 @@ BUSINESS_CATEGORY = "Business (reimbursable)"
 PERSONAL_EXCLUSIONS = {"Transfer", BUSINESS_CATEGORY}
 
 
-def personal_transactions(tx: pd.DataFrame) -> pd.DataFrame:
+def parse_splits(raw) -> list[dict]:
+    """Decode a transaction's split list from JSON or pass through a list."""
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, list) else []
+        except ValueError:
+            return []
+    return []
+
+
+def personal_transactions(tx: pd.DataFrame, *, expand_splits: bool = True) -> pd.DataFrame:
     """Personal behavior only, while retaining the original bank ledger.
 
     Business purchases and repayments are pass-through money. A separately
     marked reimbursement inside a paycheck is subtracted from the analytical
-    amount only. Clear that marker in the copy so this operation is idempotent.
+    amount only. Split transactions are expanded into one analytical row per
+    category leg (keeping the bank ledger untouched). Clear both markers in
+    the copy so this operation is idempotent.
     """
     out = tx.copy()
     if out.empty:
         return out
+    if expand_splits and "splits" in out:
+        has_splits = out["splits"].fillna("").astype(str).str.len().gt(0)
+        if has_splits.any():
+            expanded = []
+            for idx, row in out.iterrows():
+                legs = parse_splits(row.get("splits", "")) if has_splits.loc[idx] else []
+                if legs:
+                    base = row.to_dict()
+                    base["splits"] = ""
+                    parent_note = str(base.get("note") or "")
+                    for leg in legs:
+                        copy_row = dict(base)
+                        copy_row["category"] = str(leg["category"])
+                        copy_row["amount"] = float(leg["amount"])
+                        leg_note = str(leg.get("note") or "")
+                        if leg_note:
+                            copy_row["note"] = leg_note
+                        elif parent_note:
+                            copy_row["note"] = parent_note
+                        expanded.append(copy_row)
+                else:
+                    copy_row = row.to_dict()
+                    copy_row["splits"] = ""
+                    expanded.append(copy_row)
+            out = pd.DataFrame(expanded, columns=out.columns)
+            for col in ("date", "transaction_date", "posting_date"):
+                if col in out:
+                    out[col] = pd.to_datetime(out[col], errors="coerce")
+            for col in ("amount", "business_reimbursement"):
+                if col in out:
+                    out[col] = pd.to_numeric(out[col], errors="coerce")
     if "category" in out:
         out = out[~out["category"].isin(PERSONAL_EXCLUSIONS)].copy()
     if "business_reimbursement" in out:

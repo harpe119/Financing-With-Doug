@@ -171,6 +171,48 @@ class AccountViewTests(unittest.TestCase):
                          ["Today", "Yesterday", "12 days ago", "3 months ago",
                           "2 years ago", "In the future"])
 
+    def test_bank_sync_status_reports_freshness_and_compares_balances_without_moving_anchor(self):
+        from finfore.bank_feed import apply_batch, map_accounts
+        checking = self.account("Checking", AccountType.CHECKING, days=5, balance=1000.0)
+        card = self.account("Card", AccountType.CREDIT, days=5, balance=-250.0)
+        self.transactions(checking, [6])
+        self.transactions(card, [6])
+        map_accounts(self.store, "item-1", {"r-chk": checking, "r-card": card})
+        sync_day = self.today.isoformat() + "T10:30:00"
+        empty_page = {"added": [], "modified": [], "removed": [], "has_more": False, "next_cursor": "c1"}
+
+        # Exact match on card, pending hold on checking (current matches, available is lower).
+        apply_batch(
+            self.store, "item-1", "", [empty_page],
+            account_balances={
+                "r-chk": {"current": 1000.0, "available": 940.0, "as_of": None},
+                "r-card": {"current": 250.0, "available": 4750.0, "as_of": None},
+            },
+            synced_at=sync_day,
+        )
+        sts = account_statuses(self.store, self.today)
+        self.assertEqual(sts[checking].sync_age_days, 0)
+        self.assertIn("Bank available $940.00", sts[checking].text)
+        self.assertEqual(sts[card].text, "Up to date · Matches bank")
+        # Stored anchors remain untouched.
+        self.assertEqual(self.store.account(checking).balance, 1000.0)
+        self.assertEqual(self.store.account(checking).balance_date, self.today - timedelta(days=5))
+
+        # When bank current differs (e.g., pending/unposted shift), show comparison clearly.
+        page2 = {"added": [], "modified": [], "removed": [], "has_more": False, "next_cursor": "c2"}
+        apply_batch(
+            self.store, "item-1", "c1", [page2],
+            account_balances={
+                "r-chk": {"current": 950.0, "available": 920.0, "as_of": None},
+                "r-card": {"current": 310.50, "available": 4689.50, "as_of": None},
+            },
+            synced_at=sync_day,
+        )
+        sts = account_statuses(self.store, self.today)
+        self.assertIn("Bank reports $950.00 ($920.00 avail.)", sts[checking].text)
+        self.assertIn("Bank reports $310.50 owed", sts[card].text)
+        self.assertIn("difference $60.50", sts[card].bank_tip)
+
 
 if __name__ == "__main__":
     unittest.main()

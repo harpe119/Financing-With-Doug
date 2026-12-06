@@ -371,6 +371,12 @@ class ReviewUncategorizedDialog(QDialog):
         except Exception as exc:
             QMessageBox.warning(self, 'Categories were not applied', str(exc))
             return
+        had_clusters = bool(self._clusters)
         self._reload()
-        self.status.setText(f"Reviewed {result['reviewed']} transactions. "
-            + ('Remembered for future imports.' if result['remembered'] else 'Future import rules unchanged.'))
+        if had_clusters and not self._clusters:
+            self.status.setText(
+                f"Reviewed {result['reviewed']} transactions. "
+                "0 uncategorized left — Doug is quietly impressed and slightly suspicious.")
+        else:
+            self.status.setText(f"Reviewed {result['reviewed']} transactions. "
+                + ('Remembered for future imports.' if result['remembered'] else 'Future import rules unchanged.'))

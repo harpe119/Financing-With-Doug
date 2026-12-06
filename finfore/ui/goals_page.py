@@ -192,6 +192,28 @@ class GoalsPage(QWidget):
         self.funding_map.recordRequested.connect(self._record_for_goal)
         self.funding_map.selectionChanged.connect(self._map_selected)
 
+        # Signpost shown until the first savings goal exists so the account
+        # allocation map is discoverable instead of silently absent.
+        self.funding_placeholder = Card("Goal allocation by bank account")
+        fp_text = WrappingLabel(
+            "Once you add a savings goal, this panel shows each of your bank accounts "
+            "so you can assign where every dollar of goal savings lives and see how much "
+            "cash remains unallocated.")
+        fp_text.setTextFormat(Qt.TextFormat.PlainText)
+        self.funding_placeholder.body.addWidget(fp_text)
+        self.funding_placeholder_accounts = WrappingLabel()
+        self.funding_placeholder_accounts.setObjectName("hint")
+        self.funding_placeholder_accounts.setTextFormat(Qt.TextFormat.PlainText)
+        self.funding_placeholder.body.addWidget(self.funding_placeholder_accounts)
+        fp_row = QHBoxLayout()
+        self.funding_placeholder_btn = QPushButton("Add savings goal…")
+        self.funding_placeholder_btn.setObjectName("small")
+        self.funding_placeholder_btn.clicked.connect(self._add)
+        fp_row.addWidget(self.funding_placeholder_btn)
+        fp_row.addStretch(1)
+        self.funding_placeholder.body.addLayout(fp_row)
+        self.funding_placeholder.hide()
+
         # ---------------- first run ----------------
         # With nothing on the ladder there is nothing to plan, so the page says
         # so once and offers the two ways to begin, instead of showing an empty
@@ -446,7 +468,7 @@ class GoalsPage(QWidget):
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setSpacing(16)
-        for w in (self.start_card, self.funding_map, self.ladder, self.lower, self.chart_card):
+        for w in (self.start_card, self.funding_map, self.funding_placeholder, self.ladder, self.lower, self.chart_card):
             content_layout.addWidget(w)
         content_layout.addStretch(1)
         self.start_card.hide()
@@ -487,6 +509,7 @@ class GoalsPage(QWidget):
         except Exception:
             _log.exception('Could not refresh Goals')
             self.funding_map.hide()
+            self.funding_placeholder.hide()
             self._clear_plan()
             self._set_error('Goals could not be refreshed. Check the monthly allowance and account data, then retry.')
 
@@ -533,6 +556,27 @@ class GoalsPage(QWidget):
             panel.setVisible(not empty)
         if empty:
             self._refresh_start_card()
+        self._sync_funding_placeholder()
+
+    def _sync_funding_placeholder(self) -> None:
+        """Keep goal-to-account allocation discoverable before the first savings goal."""
+        has_savings_goals = bool(getattr(self.funding_map, "overview", None)
+                                 and self.funding_map.overview.goals)
+        if has_savings_goals or self._plan is None:
+            self.funding_placeholder.hide()
+            return
+        cash_accounts = [a for a in self.store.accounts()
+                         if a.type.value in ("checking", "savings")]
+        if cash_accounts:
+            names = ", ".join(f"{a.name} ({fmt_money(a.balance)})" for a in cash_accounts[:4])
+            if len(cash_accounts) > 4:
+                names += f", and {len(cash_accounts) - 4} more"
+            self.funding_placeholder_accounts.setText(f"Accounts ready for allocation: {names}.")
+        else:
+            self.funding_placeholder_accounts.setText(
+                "Add checking or savings accounts on Accounts to track which account holds each goal.")
+        self.funding_placeholder_btn.setVisible(not self.start_card.isVisible())
+        self.funding_placeholder.show()
 
     def _refresh_start_card(self) -> None:
         """Say what a first goal would look like, using the person's own numbers."""
@@ -648,6 +692,7 @@ class GoalsPage(QWidget):
         except Exception:
             _log.exception('Could not read goal funding locations')
             self.funding_map.hide()
+            self.funding_placeholder.hide()
             errors.append('Savings locations could not be loaded. Check account and goal data, then retry.')
         finally:
             self._syncing_selection = False

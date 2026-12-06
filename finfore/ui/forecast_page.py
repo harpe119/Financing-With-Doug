@@ -670,6 +670,7 @@ class ForecastPage(QWidget):
         self.reset_btn.clicked.connect(self._reset_scenario)
         proj.body.addWidget(self.reset_btn)
         proj.body.addWidget(self.run_btn)
+        self.proj_card = proj
         cv.addWidget(proj)
 
         self.history_card = CollapsibleCard("Forecast history", expanded=False)
@@ -1288,6 +1289,10 @@ class ForecastPage(QWidget):
             heights.append(height)
         return (margins.top() + margins.bottom() + sum(heights)
                 + layout.spacing() * max(0, len(heights) - 1))
+
+    def set_casino_mode(self, on: bool) -> None:
+        """Easter egg: Doug has been asked to stop calling Monte Carlo 'the casino'."""
+        self.run_btn.setText("Spin the wheel" if on else "Refresh forecast")
 
     def set_simple(self, on: bool) -> None:
         """Hide the machinery, keep the answer.

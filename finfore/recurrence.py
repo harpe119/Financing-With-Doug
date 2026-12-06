@@ -90,7 +90,7 @@ def detect(tx: pd.DataFrame) -> list[RecurringItem]:
     if tx.empty:
         return []
     from .categorize import personal_transactions
-    df = personal_transactions(tx)
+    df = personal_transactions(tx, expand_splits=False)
     df["date"] = pd.to_datetime(df["date"])
     df["norm"] = df["description"].map(normalize_desc)
     df["sign"] = np.where(df["amount"] > 0, "+", "-")

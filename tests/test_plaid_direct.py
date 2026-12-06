@@ -27,7 +27,9 @@ class FakePlaid:
         if endpoint == '/accounts/get':
             return {'accounts': [{
                 'account_id': 'acct-1', 'name': 'Checking', 'mask': '1234',
-                'subtype': 'checking', 'balances': {'iso_currency_code': 'USD'},
+                'subtype': 'checking', 'balances': {
+                    'iso_currency_code': 'USD', 'current': 1234.56, 'available': 1200.00,
+                },
             }]}
         if endpoint == '/item/get':
             return {'item': {}}
@@ -127,10 +129,13 @@ class DirectPlaidTests(unittest.TestCase):
             make_client.assert_called_with('production', 'cid-prod', 'sec-prod')
 
             synced = plaid_direct.direct_request('production', {
-                'action': 'sync', 'item': connected['item'], 'cursor': '', 'accounts': ['acct-1'],
+                'action': 'sync', 'item': connected['item'], 'cursor': '',
+                'accounts': ['acct-1'], 'include_balances': True,
             })
             self.assertEqual(len(synced['pages']), 1)
             self.assertEqual(synced['pages'][0]['added'][0]['name'], 'Coffee Shop')
+            self.assertEqual(synced['account_balances']['acct-1']['current'], 1234.56)
+            self.assertEqual(synced['account_balances']['acct-1']['available'], 1200.0)
 
             done = plaid_direct.direct_request('production', {'action': 'disconnect', 'item': connected['item']})
             self.assertEqual(done, {})

@@ -65,6 +65,22 @@ def open_cipher(root: Path, key_name: str, *, allow_create: bool = True):
     return Fernet(key_path.read_bytes())
 
 
+def _finite_number(value):
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
+
+
+def _balance_snapshot(record):
+    balances = record.get('balances') or {}
+    if balances.get('iso_currency_code') != 'USD':
+        return None
+    current = _finite_number(balances.get('current'))
+    available = _finite_number(balances.get('available'))
+    if current is None and available is None:
+        return None
+    stamp = balances.get('last_updated_datetime')
+    return {'current': current, 'available': available, 'as_of': stamp}
+
+
 def supported_accounts(records):
     kinds = {'checking': 'checking', 'savings': 'savings', 'credit card': 'credit',
              'cd': 'savings', 'money market': 'savings'}
@@ -142,10 +158,23 @@ def broker_request(call, root, request, authorize=None, *, key_name='sandbox.key
                 selected = set(request['accounts'])
                 loans = set(request.get('loans', []))
                 observations = {}
-                if loans:
-                    records = call('/accounts/get', access_token=access)['accounts']
+                account_balances = {}
+                if loans or (request.get('include_balances') and selected):
+                    try:
+                        records = call('/accounts/get', access_token=access)['accounts']
+                    except PlaidError:
+                        if loans:
+                            raise
+                        records = []
                     observations = {a['id']: a['observation'] for a in supported_accounts(records)
                                     if a['id'] in loans and 'observation' in a}
+                    wanted = selected | loans
+                    for record in records:
+                        rid = record.get('account_id')
+                        if rid in wanted:
+                            snap = _balance_snapshot(record)
+                            if snap is not None:
+                                account_balances[rid] = snap
                 if selected:
                     pages = fetch_pages(call, access, request['cursor'])
                 else:
@@ -177,7 +206,8 @@ def broker_request(call, root, request, authorize=None, *, key_name='sandbox.key
                             changes.extend({'transaction_id': row['transaction_id'], 'removed': True}
                                            for row in page['removed'])
                         activity[remote] = dict(start=cursor, end=loan_pages[-1]['next_cursor'], changes=changes)
-                return dict(pages=result, loan_balances=observations, loan_activity=activity)
+                return dict(pages=result, loan_balances=observations, loan_activity=activity,
+                            account_balances=account_balances)
             if action == 'disconnect':
                 try:
                     call('/item/remove', access_token=access)

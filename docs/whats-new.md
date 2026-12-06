@@ -9,6 +9,47 @@ available, so it's worth keeping them readable.
 
 ---
 
+## 2.2.0 — split transactions, notes, category trends, learned rules, and Clippy Doug
+
+- **Split transactions across multiple categories.** On **Accounts → Transactions**,
+  select a transaction and choose **Split…** (or right-click → **Split transaction…**)
+  to divide one purchase across two or more spending categories with optional
+  notes per line. Your bank ledger keeps the original amount untouched, while
+  **Spending**, **Monthly budget**, reports, and filters reflect each split
+  category automatically.
+- **Searchable transaction notes.** Select any transaction and choose **Add note…**
+  to jot down what a purchase was for. Notes appear right under the description,
+  in **Transaction details…**, and match when you search the ledger.
+- **Learned category rules manager.** Open **Edit → Learned category rules…**
+  (or **Tools → Learned category rules…** on Transactions) to inspect every
+  merchant rule Doug has learned, change a category inline, apply a rule to past
+  matching transactions, or delete rules for broad retailers. Everything supports
+  **Ctrl+Z** undo.
+- **Export transactions to CSV.** Choose **File → Export transactions to CSV…**
+  to save your cleaned, categorized ledger — including notes, reimbursements,
+  and expanded split categories — in a spreadsheet-ready file.
+- **Category trends and year-over-year spending comparisons.** Under **Home →
+  Spending**, open **Category trend over time** to chart any category over 6, 12,
+  or 24 months with a dashed average line, or open **Spending comparison** to
+  compare **Year-over-year**, **Last 3 mo vs. prior 3 mo**, or **Last month vs.
+  prior month** side by side.
+- **Clearer bank-synced balances and faster startup.** **Accounts → Balances**
+  now shows when each linked account last synced and compares Doug's posted
+  balance against your bank's latest reported balance. In **Update balance**,
+  click **Use bank balance** to fill it in with one click, or turn on
+  **Automatically update this balance during bank sync** per account (handy for
+  loans and investments). On Windows with a linked WSL bank ledger, choose
+  **File → Open linked bank ledger on startup** so it opens automatically next
+  time.
+- **Goal-to-account allocation signpost.** Before your first savings goal is
+  created, **Plan → Goals** now shows where account-by-account goal allocation
+  lives and which cash accounts are ready to assign.
+- **Clippy Doug & harmless Easter eggs.** Turn on **View → Doug assistant** to
+  summon a cartoon orangutan in big thick glasses who tracks your cursor,
+  comments on the page you're viewing, and can be dragged anywhere in the window
+  (off by default). Clicking the version number in the header also brings back
+  Doug's unsolicited wisdom — plus a few hidden surprises for the curious.
+
 ## 2.1.0 — net worth history, spending periods, and what-if events
 
 - **Startup.** Doug shows a splash screen while it opens your ledger.

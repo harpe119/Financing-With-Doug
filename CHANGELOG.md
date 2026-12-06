@@ -6,6 +6,27 @@ intended to hand to someone else. The running version is shown in the app
 header and under **Help → About**, so a downloaded copy always identifies
 itself.
 
+## 2.2.0 — split transactions, notes, category trends, learned rules, and Clippy Doug
+
+- **Bank-reported balance tracking & optional auto-sync (`finfore/store.py`, `scripts/plaid_broker.py`, `finfore/bank_feed.py`, `finfore/ui/bank_pilot.py`, `finfore/account_view.py`, `finfore/ui/accounts.py`).**
+  Adds the `bank_balances` table and requests `/accounts/get` during Plaid syncs so **Accounts → Balances** reports bank sync freshness (`Synced today`, etc.) and compares Doug's posted balance against Plaid's reported current/available balances without altering posted anchors by default. `UpdateBalanceDialog` adds a one-click **Use bank balance** fill button and an opt-in per-account `auto_sync_balance:{account_id}` setting that records bank balances as snapshots during sync (handling credit-card sign conversion cleanly).
+- **Automatic linked bank ledger startup on Windows (`run.py`).**
+  Adds **File → Open linked bank ledger on startup** (persisted via `QSettings`) when `wsl.json` is configured, launching straight into `--plaid-wsl` when no explicit `--db` or pilot flag is passed, along with **File → Open local ledger…** inside the linked window.
+- **Goal-to-account allocation empty-state signpost (`finfore/ui/goals_page.py`).**
+  Displays a **Goal allocation by bank account** card listing cash accounts ready for allocation until the first savings goal exists, replacing silent omission of `GoalFundingMap`.
+- **Multi-category transaction splits & searchable notes (`finfore/store.py`, `finfore/categorize.py`, `finfore/recurrence.py`, `finfore/bank_feed.py`, `finfore/ui/split_dialog.py`, `finfore/ui/transactions.py`).**
+  Migrates `transactions` with `note TEXT NOT NULL DEFAULT ''` and adds the `transaction_splits` table. `personal_transactions(tx, expand_splits=True)` expands split rows idempotently for all spending analytics, budgets, reports, and forecasts while keeping the bank ledger untouched (`recurrence.detect` passes `expand_splits=False`, and `bank_feed.py` protects split transactions alongside reimbursements and goal activity). `TransactionsPage` supports searching notes/splits, filtering by split categories, inline note & split dialogs, and full `Ctrl+Z` undo.
+- **Learned category rules manager (`finfore/store.py`, `finfore/ui/rules_dialog.py`, `finfore/ui/transactions.py`, `finfore/ui/main_window.py`).**
+  Adds `Store.learned_rule_rows()`, `set_learned_rule()`, `forget_learned_rule()`, and `apply_learned_rule()` (skipping split rows and preserving reviewed rows unless opted in) behind `LearnedRulesDialog`, reachable from **Edit → Learned category rules…** and **Transactions → Tools**.
+- **CSV ledger export (`finfore/export.py`, `finfore/ui/main_window.py`).**
+  Adds **File → Export transactions to CSV…**, atomically writing a UTF-8-BOM spreadsheet with account names, categories, notes, reimbursements, and expanded split rows.
+- **Multi-month category trends & year-over-year spending comparisons (`finfore/insights.py`, `finfore/ui/spending_charts.py`).**
+  Adds `category_monthly_trend()` and `period_spending_comparison()` (`yoy` exact matching calendar months, `quarter`, `month`) plus two collapsible cards on **Home → Spending**: a 6/12/24-month category trend bar chart with average line and hover readout, and a color-coded comparison table sorted by largest dollar swing.
+- **Clippy Orangutan Doug & harmless Easter eggs (`finfore/ui/doug_clippy.py`, `finfore/ui/doug_says.py`, `finfore/ui/main_window.py`, `finfore/ui/forecast_page.py`, `finfore/ui/transactions.py`, `finfore/ui/review_dialog.py`).**
+  Adds opt-in **View → Doug assistant** (animated `QPainter` cartoon orangutan wearing thick spectacles with blinking, cursor-tracking eyes, draggable positioning, page-aware quips, and Dark/Light theme support), restores the version-click *Doug says* quote deck, and adds falling cartoon bananas (`BananaRainOverlay`), triple-click Net Worth in Cavendish bananas, 5-click Casino Mode toggle, Doug's 2024 `$7.00` model dialog, and Inbox Zero / serial Undo quips.
+- **Tests (`tests/test_improvements.py`, `tests/test_usability.py`, `tests/test_account_view.py`, `tests/test_bank_feed.py`).**
+  Verified across 257 unit, integration, appearance, and UI usability tests.
+
 ## 2.1.0 — net worth history, spending periods, and what-if events
 
 - Show a Qt splash screen before importing the ledger and main window. Defer

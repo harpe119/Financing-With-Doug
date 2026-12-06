@@ -14,14 +14,14 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 
 import pandas as pd
 
 from .data_quality import BALANCE_REMINDER_DAYS
-from .history import cash_anchor, reconcile_all
+from .history import cash_anchor, current_accounts, reconcile_all
 from .models import Account, AccountType
-from .util import fmt_rate
+from .util import fmt_day, fmt_rate
 
 
 def money_exact(x: float, signed: bool = False) -> str:
@@ -139,6 +139,92 @@ def ago_text(days: int) -> str:
 
 
 @dataclass(frozen=True)
+class BankBalance:
+    """Latest bank-reported balance recorded during a Plaid sync."""
+    current: float | None
+    available: float | None
+    as_of: str | None
+    synced_at: str
+
+    def synced_day(self) -> date | None:
+        try:
+            return datetime.fromisoformat(self.synced_at.replace("Z", "+00:00")).date()
+        except (TypeError, ValueError):
+            return None
+
+
+def bank_balances(store) -> dict[int, BankBalance]:
+    """Latest bank-reported balances keyed by local account id."""
+    try:
+        rows = store.con.execute(
+            "SELECT account_id, current, available, as_of, synced_at FROM bank_balances"
+        ).fetchall()
+    except Exception:
+        return {}
+    return {
+        int(r["account_id"]): BankBalance(
+            float(r["current"]) if r["current"] is not None else None,
+            float(r["available"]) if r["available"] is not None else None,
+            r["as_of"],
+            str(r["synced_at"]),
+        )
+        for r in rows
+    }
+
+
+def _sync_summary(account: Account, posted_balance: float, bank: BankBalance) -> tuple[str, str]:
+    """Compare Doug's posted balance to Plaid's latest reported balance."""
+    is_deposit = account.type in (AccountType.CHECKING, AccountType.SAVINGS)
+    is_credit = account.type == AccountType.CREDIT
+    synced_day = bank.synced_day()
+    when = fmt_day(synced_day) if synced_day else bank.synced_at
+    if bank.current is None:
+        return "", f"Last bank sync: {when}."
+
+    if is_credit:
+        # Plaid reports positive amount owed on cards; Doug stores owed as negative.
+        posted_cmp = -posted_balance
+        diff = round(bank.current - posted_cmp, 2)
+        bank_label = (f"{money_exact(bank.current)} owed" if bank.current >= 0
+                      else f"{money_exact(-bank.current)} credit")
+        posted_label = (f"{money_exact(posted_cmp)} owed" if posted_cmp >= 0
+                        else f"{money_exact(-posted_cmp)} credit")
+    elif account.type == AccountType.LOAN:
+        posted_cmp = abs(posted_balance)
+        diff = round(bank.current - posted_cmp, 2)
+        bank_label = money_exact(bank.current)
+        posted_label = money_exact(posted_cmp)
+    else:
+        posted_cmp = posted_balance
+        diff = round(bank.current - posted_cmp, 2)
+        bank_label = money_exact(bank.current)
+        posted_label = money_exact(posted_cmp)
+
+    avail_differs = (is_deposit and bank.available is not None
+                     and abs(bank.available - bank.current) >= 0.005)
+    if abs(diff) < 0.005:
+        if avail_differs:
+            note = f"Bank available {money_exact(bank.available)}"
+            tip = (f"Doug posted balance matches bank current ({bank_label}). "
+                   f"Bank available is {money_exact(bank.available)} due to pending activity. "
+                   f"Synced {when}.")
+        else:
+            note = "Matches bank"
+            tip = f"Doug posted balance matches bank reported {bank_label}. Synced {when}."
+    else:
+        if avail_differs:
+            note = f"Bank reports {bank_label} ({money_exact(bank.available)} avail.)"
+            avail_part = f" · available {money_exact(bank.available)}"
+        else:
+            note = f"Bank reports {bank_label}"
+            avail_part = ""
+        tip = (f"Doug posted balance: {posted_label} · Bank reported: {bank_label}{avail_part} "
+               f"(difference {money_exact(abs(diff))}, often pending items or anchor date). "
+               f"Synced {when}.")
+    return note, tip
+
+
+@dataclass(frozen=True)
 class AccountStatus:
     """What to tell the person about one account, and the one fix worth offering.
 
@@ -152,6 +238,9 @@ class AccountStatus:
     fix: str | None = None
     anchor: date | None = None
     age_days: int = 0
+    synced_at: date | None = None
+    sync_age_days: int | None = None
+    bank_tip: str = ""
 
     @property
     def needs_a_look(self) -> bool:
@@ -178,6 +267,8 @@ def account_statuses(store, today: date | None = None) -> dict[int, AccountStatu
         bad_ids = {i.account_id for i in reconcile_all(store) if not i.ok}
     except Exception:
         bad_ids = set()
+    synced = bank_balances(store)
+    posted_by_id = {a.id: a.balance for a in current_accounts(store)} if synced else {}
     out: dict[int, AccountStatus] = {}
     for a in accounts:
         anchor, _ = cash_anchor(store, a)
@@ -204,8 +295,25 @@ def account_statuses(store, today: date | None = None) -> dict[int, AccountStatu
         elif age > BALANCE_REMINDER_DAYS:
             reasons.append(f"Balance {age} days old")
             level, fix = "caution", fix or "balance"
-        text = " · ".join(reasons) if reasons else "Up to date"
-        out[a.id] = AccountStatus(text, level, fix, pd.Timestamp(anchor).date(), age)
+        synced_day: date | None = None
+        sync_age: int | None = None
+        bank_note = ""
+        bank_tip = ""
+        bank = synced.get(a.id)
+        if bank is not None:
+            synced_day = bank.synced_day()
+            if synced_day is not None:
+                sync_age = max(0, (today - synced_day).days)
+            posted_val = posted_by_id.get(a.id, a.balance)
+            bank_note, bank_tip = _sync_summary(a, posted_val, bank)
+        parts = reasons if reasons else ["Up to date"]
+        if bank_note:
+            parts = [*parts, bank_note]
+        text = " · ".join(parts)
+        out[a.id] = AccountStatus(
+            text, level, fix, pd.Timestamp(anchor).date(), age,
+            synced_at=synced_day, sync_age_days=sync_age, bank_tip=bank_tip,
+        )
     return out
 
 
