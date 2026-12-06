@@ -241,10 +241,14 @@ class HomeTests(HomeFixture, unittest.TestCase):
         self.assertIn(theme.AMBER, style)
         self.assertNotIn(theme.RED, style)
 
-    def test_the_verdict_comes_first_then_the_figures_then_the_chart_then_what_needs_a_look(self):
+    def test_history_leads_then_figures_with_outlook_and_review_available_together(self):
         top = lambda w: w.mapTo(self.dash.body, self.dash.body.rect().topLeft()).y()
-        self.assertLess(top(self.dash.verdict_band), top(self.dash.stats_w))
-        self.assertLess(top(self.dash.stats_w), top(self.dash.hist_card))
+        self.assertFalse(self.dash.verdict_band.isVisibleTo(self.dash))
+        self.dash.review_toggle.click()
+        self.app.processEvents()
+        self.assertTrue(self.dash.verdict_band.isVisibleTo(self.dash))
+        self.assertLess(top(self.dash.stats_w), top(self.dash.verdict_band))
+        self.assertLess(top(self.dash.hist_card), top(self.dash.stats_w))
         self.assertLess(top(self.dash.hist_card), top(self.dash.needs_look))
 
     def test_import_is_in_the_header_on_every_page_and_opens_the_menus_flow(self):

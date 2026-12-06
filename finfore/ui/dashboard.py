@@ -38,9 +38,7 @@ LOOKAHEAD_PATHS = 300
 # rather than squeezing a chart under these.
 # Below this page width the "kept from income" card drops to its own row.
 STATS_WIDE_MIN = 880
-# The history chart is the third thing on the page, after the verdict and the
-# figures, so it opens at a size that leaves the figures in view. Expand gives
-# it the whole page when a taller view is wanted.
+# Keep the chart readable at the smallest supported window size.
 HIST_PLOT_MIN = 280 + charts.AXIS_ALLOWANCE
 HIST_PLOT_MAX = 300 + charts.AXIS_ALLOWANCE
 
@@ -131,7 +129,6 @@ class DashboardPage(QWidget):
         self.verdict_detail = hint("")
         vb.addWidget(self.verdict_detail)
         self.verdict_band.setVisible(False)
-        lay.addWidget(self.verdict_band)
 
         # --- what needs a look -----------------------------------------------
         # The few things across the whole program that deserve a person's
@@ -145,7 +142,6 @@ class DashboardPage(QWidget):
         self.look_rows.setSpacing(6)
         self.needs_look.body.addLayout(self.look_rows)
         self.needs_look.setVisible(False)
-        lay.addWidget(self.needs_look)
 
         # --- the figures, read as an equation -------------------------------
         # Net worth is what you own minus what you owe, and the cards are laid
@@ -180,7 +176,6 @@ class DashboardPage(QWidget):
         self._stats_narrow: bool | None = None
         self._place_kept(narrow=False)
         self.stats_w.setVisible(False)
-        lay.addWidget(self.stats_w)
 
         # --- first run -------------------------------------------------------
         # The empty dashboard is the first thing a new user sees. It says what
@@ -188,7 +183,6 @@ class DashboardPage(QWidget):
         # action; the rest of the page is hidden until there is something real
         # to show on it.
         self.welcome = self._build_welcome()
-        lay.addWidget(self.welcome, 1)
 
         # Bills that moved on their own. This is the one thing on the dashboard
         # that is *news* rather than a measurement, which is why it gets a strip
@@ -211,7 +205,6 @@ class DashboardPage(QWidget):
                     "used to be, and what it now costs you a year")
         arl.addWidget(self.alert_btn)
         self.alert_row.setVisible(False)
-        lay.addWidget(self.alert_row)
 
         # A reconstruction that has been forced somewhere impossible must say
         # so. The alternative is a chart that quietly shows a savings account
@@ -254,7 +247,6 @@ class DashboardPage(QWidget):
         warning_layout.addLayout(wrl)
         warning_layout.addWidget(self.warn)
         self.warn_row.setVisible(False)
-        lay.addWidget(self.warn_row)
 
         # --- net worth history ----------------------------------------------
         hist_card = Card("Net worth history")
@@ -346,25 +338,33 @@ class DashboardPage(QWidget):
         self.plot_hist.setSizePolicy(QSizePolicy.Policy.Expanding,
                                      QSizePolicy.Policy.Ignored)
         hist_card.setVisible(False)
-        # The verdict leads, then the figures it rests on, then the history chart,
-        # which is the page's focus and can be given the whole page with Expand.
-        # What needs a look comes last: it is a list to work down once the picture
-        # has been read, and above the chart it pushed the chart off the screen.
-        for w in (self.verdict_band, self.needs_look, self.stats_w, self.welcome,
-                  self.alert_row, self.warn_row):
-            lay.removeWidget(w)
-        # The welcome sits under the figures: with no account the figures are not
-        # shown and it stands alone, and once one is added the figures lead and
-        # the next step sits right under them, not stranded between them and the
-        # bottom of the window.
-        for w, stretch in ((self.verdict_band, 0),
-                           (self.alert_row, 0), (self.warn_row, 0), (self.stats_w, 0),
-                           (self.welcome, 1), (self.hist_card, 2), (self.needs_look, 0)):
-            lay.addWidget(w, stretch)
+        lay.addWidget(self.hist_card, 2)
+        lay.addWidget(self.warn_row)
+        lay.addWidget(self.stats_w)
+        lay.addWidget(self.welcome, 1)
+        self.review_toggle = QPushButton("Show outlook and items to review")
+        self.review_toggle.setObjectName("small")
+        self.review_toggle.setCheckable(True)
+        lay.addWidget(self.review_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+        self.review_content = QWidget()
+        review = QVBoxLayout(self.review_content)
+        review.setContentsMargins(0, 0, 0, 0)
+        for widget in (self.verdict_band, self.alert_row, self.needs_look):
+            review.addWidget(widget)
+        self.review_content.hide()
+        self.review_toggle.toggled.connect(self._toggle_review)
+        lay.addWidget(self.review_content)
         self.scroll.viewport().installEventFilter(self)
         self.hist_card.installEventFilter(self)
 
     # ---------------------------------------------------------------
+    def _toggle_review(self, opened: bool) -> None:
+        self.review_content.setVisible(opened)
+        self.review_toggle.setText(("Hide" if opened else "Show") + " outlook and items to review")
+        if opened:
+            self._render_verdict(self.store.transactions())
+            self.scroll.ensureWidgetVisible(self.review_content)
+
     def _place_kept(self, narrow: bool) -> None:
         """Seat the savings-rate card beside the equation, or under it.
 
@@ -431,8 +431,8 @@ class DashboardPage(QWidget):
             "are taking it.")
         intro.setWordWrap(True)
         cl.addWidget(intro)
-        cl.addWidget(hint("Everything stays on this computer. Doug never "
-                          "connects to your bank or moves money."))
+        cl.addWidget(hint("You can use bank sync or import CSV statements. "
+                          "Doug stores your ledger on this computer."))
 
         sep = QFrame()
         sep.setObjectName("hsep")
@@ -685,7 +685,8 @@ class DashboardPage(QWidget):
             charts.lock_view(
                 p, float(x[0]), float(x[-1]), y_series, include_y=include_y,
                 initial_days=self._range_days, x_data=x)
-            charts.attach_readout(p, x, series)
+            charts.attach_readout(p, x, [(name, theme.graph_color(color).name(), values)
+                                         for name, color, values in series])
         self._update_hist_note()
         self._apply_expanded()
 
@@ -708,7 +709,7 @@ class DashboardPage(QWidget):
         if dates:
             import pyqtgraph as pg
             markers = pg.ScatterPlotItem(x=charts.to_ts(pd.DatetimeIndex(dates)), y=values,
-                                         data=labels, symbol="d", size=10, brush=theme.RED,
+                                         data=labels, symbol="d", size=10, brush=theme.graph_color(theme.RED),
                                          hoverable=True, tip=lambda x, y, data: data)
             self.plot_hist.addItem(markers)
             self.hist_series.add(key, markers)
@@ -743,7 +744,7 @@ class DashboardPage(QWidget):
             curve = charts.line(p, x, values, color, 2.1, dashed=dashed)
             if len(x) == 1:
                 curve.setSymbol("o")
-                curve.setSymbolBrush(color)
+                curve.setSymbolBrush(theme.graph_color(color))
             self.hist_series.add(key, curve)
             if account.type.value == "loan":
                 self._mark_loan_activity([account], frame[account.id], key)
@@ -758,7 +759,8 @@ class DashboardPage(QWidget):
         self._hist_floors = {"zero": 0.0}
         charts.lock_view(p, float(x[0]), float(x[-1]), list(self._hist_data.values()),
                          include_y=[0.0], initial_days=self._range_days, x_data=x)
-        charts.attach_readout(p, x, series)
+        charts.attach_readout(p, x, [(name, theme.graph_color(color).name(), values)
+                                     for name, color, values in series])
 
     def _hist_frame(self):
         """The series and reference lines the vertical range should fit.
@@ -801,7 +803,7 @@ class DashboardPage(QWidget):
         if not self._expanded:
             return
         for w in (self.verdict_band, self.needs_look, self.stats_w, self.alert_row,
-                  self.warn_row, self.welcome):
+                  self.warn_row, self.welcome, self.review_toggle, self.review_content):
             w.setVisible(False)
 
     def _set_range(self, days: float | None) -> None:
@@ -1173,9 +1175,12 @@ class DashboardPage(QWidget):
             else QSizePolicy.Policy.Expanding)
         self._sync_welcome(has_accounts)
         self.hist_card.setVisible(show_charts)
-        self._render_verdict(tx)
+        if self.review_toggle.isChecked() and not self._expanded:
+            self._render_verdict(tx)
         self._render_needs_look(tx)
         self._render_alerts()
+        self.review_toggle.setVisible(not tx.empty or not self.alert_row.isHidden())
+        self.review_content.setVisible(self.review_toggle.isChecked() and not self.review_toggle.isHidden())
         self._render_warnings()
 
         self._load_chart_selection()

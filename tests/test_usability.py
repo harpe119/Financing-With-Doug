@@ -808,6 +808,7 @@ class WorkflowTests(unittest.TestCase):
         self.win.show_page("Forecast")
         page = self.fc
         page.open_controls()            # in Simple view the controls are a drawer
+        page.spending_controls.set_expanded(True)
         self.assertTrue(page.comparison_tip.isVisibleTo(page))
         page.dismiss_tip_btn.click()
         self.assertFalse(page.comparison_tip.isVisibleTo(page))
@@ -857,6 +858,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(page.forecast_warning.isVisible())
         page.open_controls()
         page.event_card.set_expanded(True)
+        page.spending_controls.set_expanded(True)
         for width, height in ((980, 620), (1280, 900)):
             self.win.resize(width, height)
             QTest.qWait(40)
@@ -907,6 +909,7 @@ class WorkflowTests(unittest.TestCase):
         page.history_pick.setCurrentIndex(page.history_pick.findData("since"))
         page.debt_card.set_expanded(True)
         page.event_card.set_expanded(True)
+        page.spending_controls.set_expanded(True)
         page._update_timer.stop()
         page.layout().itemAt(0).widget().setSizes([240, 700])
         QTest.qWait(50)
@@ -2026,6 +2029,8 @@ class WorkflowTests(unittest.TestCase):
         self.win.show_page("Dashboard")
         dash = self.win.pages[0]
         dash.refresh()
+        self.assertFalse(dash.verdict_band.isVisible())
+        dash.review_toggle.click()
         self.assertTrue(dash.verdict_band.isVisible())
         self.assertIn("estimate", dash.verdict_detail.text())
         self.assertIn("90 days", dash.verdict.text())
@@ -2073,6 +2078,8 @@ class WorkflowTests(unittest.TestCase):
         dash.plot_hist.reset_axes_btn.click()
         self.assertAlmostEqual(y_span(), full, delta=full * 0.01)
         # Expanding hands the chart the whole page; restoring puts it back.
+        dash.review_toggle.click()
+        QTest.qWait(50)
         small = dash.plot_hist.height()
         dash.expand_btn.click()
         QTest.qWait(50)
@@ -2339,7 +2346,7 @@ class WorkflowTests(unittest.TestCase):
         QTest.qWait(50)
         self.assertFalse(dash._stats_narrow)
 
-    def test_home_leads_with_the_verdict_and_keeps_a_readable_chart_below_the_figures(self):
+    def test_home_leads_with_a_readable_chart_and_keeps_the_figures_below(self):
         from finfore.demo import load_demo
         load_demo(self.win.store, "balanced")
         self.win.show_page("Dashboard")
@@ -2351,8 +2358,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertGreaterEqual(dash.plot_hist.height(),280)
             self.assertLessEqual(dash.plot_hist.minimumHeight(),320)
             top = lambda w: w.mapTo(dash.body,QPoint(0,0)).y()
-            self.assertLess(top(dash.verdict_band), top(dash.stats_w))
-            self.assertLess(top(dash.stats_w), top(dash.hist_card))
+            self.assertLess(top(dash.hist_card), top(dash.stats_w))
+            self.assertLess(top(dash.stats_w), top(dash.review_toggle))
             self.assertEqual(dash.scroll.horizontalScrollBar().maximum(),0)
 
     def test_dashboard_warning_stays_visible_with_details_available_on_demand(self):
@@ -2387,6 +2394,7 @@ class WorkflowTests(unittest.TestCase):
         QTest.qWait(50)
         self.win.show_page("Dashboard")
         dash = self.win.pages[0]
+        dash.review_toggle.click()
         btn = dash.verdict_btn
         btn.clearFocus()
         QTest.qWait(20)

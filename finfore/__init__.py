@@ -7,5 +7,5 @@ The version string is surfaced in the app header and under Help → About, so a
 downloaded copy always identifies itself. Keep it in step with CHANGELOG.md.
 """
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 __author__ = "Dr. Caleb N. Harper"

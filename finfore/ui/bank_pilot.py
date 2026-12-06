@@ -129,7 +129,8 @@ class BankPilot(QObject):
             self.retry_delay = _MINUTE_MS
             self.initial_retries = 0
             self.last_checked = None
-        hint = 'Check Plaid for updated transactions.'
+        hint = ('Check the latest transactions available from Plaid. Purchases appear in your ledger '
+                'after the bank posts them and Plaid picks them up.')
         if self.last_checked:
             hint += f' Last successful check: {self.last_checked}.'
         if linked and item == self.login_required_item:

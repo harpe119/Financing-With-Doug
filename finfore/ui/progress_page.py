@@ -570,9 +570,9 @@ class ProgressPage(QWidget):
         mid = fan["p50"].reindex(idx).to_numpy(dtype=float)
         import pyqtgraph as pg
         p.addItem(pg.FillBetweenItem(pg.PlotDataItem(x, lo), pg.PlotDataItem(x, hi),
-                                     brush=pg.mkBrush(theme.qcolor(theme.BLUE, 34))))
+                                     brush=pg.mkBrush(theme.graph_color(theme.BLUE, 34))))
         p.addItem(pg.FillBetweenItem(pg.PlotDataItem(x, lo2), pg.PlotDataItem(x, hi2),
-                                     brush=pg.mkBrush(theme.qcolor(theme.BLUE, 62))))
+                                     brush=pg.mkBrush(theme.graph_color(theme.BLUE, 62))))
         charts.line(p, x, mid, theme.BLUE, 1.6,
                     f"Projected {old.when.strftime('%b %Y')} · middle outcome", dashed=True)
         act = actual.reindex(idx).to_numpy(dtype=float)
@@ -719,7 +719,7 @@ class ProgressPage(QWidget):
         y = np.array([s for _, s in pts], dtype=float)
         charts.line(p, x, y, theme.ACCENT, 2.2, "Score")
         p.plot(x, y, pen=None, symbol="o", symbolSize=6,
-               symbolBrush=theme.qcolor(theme.ACCENT))
+               symbolBrush=theme.graph_color(theme.ACCENT))
         charts.soft_floor(p, 7.0, "7.0 · living within means", theme.MUTED,
                           slot="starter")
         charts.lock_view(p, float(x[0]), float(x[-1]), [y],

@@ -10,11 +10,29 @@ import subprocess
 import traceback
 from pathlib import Path
 
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtCore import QEventLoop
+from PyQt6.QtGui import QFont, QPainter, QPalette, QPixmap
+from PyQt6.QtWidgets import QApplication, QMessageBox, QSplashScreen
 
-from finfore.store import Store
-from finfore.ui import theme
-from finfore.ui.main_window import MainWindow
+def _show_startup(app: QApplication) -> QSplashScreen:
+    font = QFont(app.font())
+    font.setPointSize(18)
+    font.setBold(True)
+    canvas = QPixmap(360, 118)
+    palette = app.palette()
+    canvas.fill(palette.color(QPalette.ColorRole.Window))
+    painter = QPainter(canvas)
+    painter.setPen(palette.color(QPalette.ColorRole.WindowText))
+    painter.setFont(font)
+    painter.drawText(24, 50, app.applicationName())
+    painter.setFont(app.font())
+    painter.drawText(25, 82, "Opening your ledger…")
+    painter.end()
+    splash = QSplashScreen(canvas)
+    splash.setAccessibleName("Financing with Doug is opening your ledger")
+    splash.show()
+    app.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+    return splash
 
 
 def _install_excepthook() -> None:
@@ -73,6 +91,10 @@ def main() -> int:
     app.setApplicationName("Financing with Doug")
     app.setOrganizationName("Doug")
     _install_excepthook()
+    splash = _show_startup(app)
+    from finfore.store import Store
+    from finfore.ui import theme
+    from finfore.ui.main_window import MainWindow
     theme.apply(app)
 
     from scripts.plaid_direct import (FORMAT as DIRECT_FORMAT, has_credentials,
@@ -83,7 +105,7 @@ def main() -> int:
         try:
             fmt = invite_format(args.family_invitation)
         except (ValueError, OSError) as exc:
-            QMessageBox.warning(None, "Could not open invitation", str(exc))
+            QMessageBox.warning(splash, "Could not open invitation", str(exc))
             return 1
         if fmt == DIRECT_FORMAT:
             try:
@@ -103,12 +125,12 @@ def main() -> int:
                         "fictional bank? Continue only if you received this file from someone you trust. "
                         "You can delete the file afterward."
                     )
-                reply = QMessageBox.question(None, title, prompt)
+                reply = QMessageBox.question(splash, title, prompt)
                 if reply != QMessageBox.StandardButton.Yes:
                     return 0
                 install_credentials(invitation)
             except (ValueError, OSError, KeyError) as exc:
-                QMessageBox.warning(None, "Could not open invitation", str(exc))
+                QMessageBox.warning(splash, "Could not open invitation", str(exc))
                 return 1
             if env == 'sandbox':
                 args.plaid_direct_sandbox = True
@@ -151,17 +173,17 @@ def main() -> int:
                     raise ValueError('Open the linked bank ledger in the Windows app.')
                 wsl_command = broker_command(wsl_pilot)
             except (KeyError, OSError, ValueError) as exc:
-                QMessageBox.warning(None, "Could not open the linked bank ledger", str(exc))
+                QMessageBox.warning(splash, "Could not open the linked bank ledger", str(exc))
                 return 1
             pilot = wsl_pilot
         pilot.mkdir(mode=0o700, parents=True, exist_ok=True)
         lock = QLockFile(str(pilot / 'app.lock'))
         lock.setStaleLockTime(0)
         if not lock.tryLock(0):
-            QMessageBox.information(None, "Bank test", "The bank test is already open.")
+            QMessageBox.information(splash, "Bank test", "The bank test is already open.")
             return 0
         if args.plaid_direct_sandbox and not has_credentials('sandbox'):
-            QMessageBox.information(None, "Sandbox bank test", "Open your Sandbox setup file to enable testing on this computer.")
+            QMessageBox.information(splash, "Sandbox bank test", "Open your Sandbox setup file to enable testing on this computer.")
             return 1
         if args.plaid_family_sandbox:
             from scripts.plaid_family import CONFIG, read_invitation, pair_device, host_url
@@ -169,23 +191,23 @@ def main() -> int:
                 try:
                     invitation = read_invitation(args.family_invitation)
                     host = host_url(invitation['url']).netloc
-                    reply = QMessageBox.question(None, "Open family bank test?",
+                    reply = QMessageBox.question(splash, "Open family bank test?",
                         f"Use the Sandbox host {host} for a fictional bank test in a separate ledger? "
                         "Continue only if you received this invitation from the person running that host.")
                     if reply != QMessageBox.StandardButton.Yes:
                         return 0
                     pair_device(invitation)
                 except (ValueError, OSError, KeyError) as exc:
-                    QMessageBox.warning(None, "Could not open invitation", str(exc))
+                    QMessageBox.warning(splash, "Could not open invitation", str(exc))
                     return 1
             elif not CONFIG.is_file():
-                QMessageBox.information(None, "Family bank test", "Open your invitation file to pair this computer.")
+                QMessageBox.information(splash, "Family bank test", "Open your invitation file to pair this computer.")
                 return 1
         target = pilot / 'ledger.db'
         if args.plaid_personal and not target.exists() and not args.copy_ledger:
             from PyQt6.QtWidgets import QFileDialog
             filename, _ = QFileDialog.getOpenFileName(
-                None, "Choose an existing FWD ledger to copy", str(Path(args.db).parent),
+                splash, "Choose an existing FWD ledger to copy", str(Path(args.db).parent),
                 "SQLite databases (*.db *.sqlite *.sqlite3);;All files (*)")
             if not filename:
                 return 0
@@ -247,6 +269,7 @@ def main() -> int:
             action = win.file_menu.addAction("Open Sandbox bank test…")
             action.triggered.connect(lambda: subprocess.Popen([*launcher, "--plaid-direct-sandbox"]))
     win.show()
+    splash.finish(win)
     # Best-effort, off the GUI thread, at most once a day, and silent unless
     # there is genuinely something newer. Only in a packaged build — there is
     # nothing for an installer to replace in a source checkout.

@@ -6,6 +6,25 @@ intended to hand to someone else. The running version is shown in the app
 header and under **Help → About**, so a downloaded copy always identifies
 itself.
 
+## 2.1.0 — net worth history, spending periods, and what-if events
+
+- Show a Qt splash screen before importing the ledger and main window. Defer
+  Overview's 90-day forecast until the outlook is opened. Keep the history chart,
+  reconciliation notices, and balance breakdown together.
+- Apply the selected calendar-month window to spending composition, scoring,
+  suggestions, and transaction detail. Exclude the current partial month and
+  retain the existing recency weighting. The donut can display expenses in a
+  period without income. Save the window choice in app preferences.
+- Keep the monthly budget equation and result visible during editing. Show a
+  shortfall even before a Goals allowance is chosen, and count the missing
+  monthly amounts when a budget is entered manually.
+- Open Forecast's event editor first. Report the recurring schedule source,
+  available spending history, and applied budget and Goals settings from the
+  forecast result. The bank sync tooltip also explains when posted purchases
+  become available in the ledger.
+- Store custom graph line colors in app preferences and apply them to the
+  corresponding plot lines, bands, legends, and history readouts across themes.
+
 ## 2.0.0 — automatic bank syncing, loan activity tracking, and category dropdown stability
 
 - **Plaid bank syncing (`finfore/bank_feed.py`, `finfore/ui/bank_pilot.py`, `finfore/ui/bank_review.py`, `scripts/plaid_*.py`).** Adds cursor-based transaction sync, CSV overlap matching and review staging (**File → Review bank changes…**), undoable review decisions, login renewal, and account mapping for USD checking, savings, CD, money market, credit card, and loan accounts.

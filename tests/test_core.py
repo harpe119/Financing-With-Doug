@@ -2511,8 +2511,8 @@ def main() -> None:
           _fcp.cash_card.isVisibleTo(_fcp) and _fcp.risk.isVisibleTo(_fcp)
           and _fcp.try_btn.isVisibleTo(_fcp) and not _fcp.horizon.isVisibleTo(_fcp))
     _fcp.open_controls()
-    check("and opening them brings the forecast length and the sliders",
-          _fcp.horizon.isVisibleTo(_fcp) and _fcp.income_slider.isVisibleTo(_fcp))
+    check("and opening them brings the what-if editor and the forecast length",
+          _fcp.horizon.isVisibleTo(_fcp) and _fcp.e_name.isVisibleTo(_fcp))
     _win._toggle_mode()
     check("toggling brings everything back",
           _win.simple_mode is False

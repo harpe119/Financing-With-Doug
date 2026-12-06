@@ -1,24 +1,21 @@
-"""Insights page — the habits view.
-
-Three stacked panels: a habits score (letter grade + a plain factual line on
-whether you're living within your means), a composition donut (where the money
-goes, subscriptions carved out), and dollar-ranked reduction suggestions.
-"""
+"""Monthly spending composition, habits and suggestions for a chosen period."""
 from __future__ import annotations
 
+import pandas as pd
+
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea,
+from PyQt6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea,
                              QSizePolicy, QVBoxLayout, QWidget)
 
 from ..insights import (breakdown, monthly_aggregates, monthly_breakdown, spending_score,
-                        suggestions, window_note)
+                        suggestions)
 from ..store import Store
 from ..util import fmt_money
-from . import theme
+from . import prefs, theme
 from .first_use import (NO_ACCOUNTS, NO_TRANSACTIONS, READY, FirstUsePanel,
                         setup_stage)
 from .spending_charts import SpendingCharts
-from .widgets import Card, DonutChart, hint, hsplit, vsplit
+from .widgets import Card, DonutChart, hint
 
 _KIND_ACCENT = {
     "subscriptions": theme.PURPLE, "trim": theme.AMBER,
@@ -72,14 +69,6 @@ class InsightsPage(QWidget):
         # penalty, and saying that on the card helped nobody. What goes on the
         # card is the grade and the sentence; the ratios, the targets they are
         # measured against and the weighting live behind the button.
-        nrow = QHBoxLayout()
-        nrow.addStretch(1)
-        self.how_btn = QPushButton("How this works")
-        self.how_btn.setObjectName("small")
-        self.how_btn.setToolTip("Inspect the categories and transactions behind each monthly figure and the score.")
-        self.how_btn.clicked.connect(self._show_breakdown)
-        nrow.addWidget(self.how_btn)
-        self.score_card.body.addLayout(nrow)
         srow = QHBoxLayout()
         srow.setSpacing(18)
         self.grade = QLabel("—")
@@ -133,22 +122,41 @@ class InsightsPage(QWidget):
         self.score_card.body.addLayout(srow)
 
         # ---- composition + suggestions ----
-        comp_card = Card("Average monthly spending")
+        self.composition = Card("Average monthly spending")
+        comp_card = self.composition
+        period_row = QHBoxLayout()
+        self.period = QComboBox()
+        for months in (1, 3, 6, 12, 24):
+            self.period.addItem("Last full month" if months == 1 else f"Last {months} full months", months)
+        index = self.period.findData(prefs.app_settings().value("spending_months", 24, type=int))
+        self.period.setCurrentIndex(index if index >= 0 else self.period.findData(24))
+        self.period.setAccessibleName("Spending lookback")
+        self.period_note = hint("")
+        period_row.addWidget(self.period)
+        period_row.addWidget(self.period_note, 1)
+        self.how_btn = QPushButton("How this works")
+        self.how_btn.setObjectName("small")
+        self.how_btn.setToolTip("Inspect the transactions and month weights behind these figures.")
+        self.how_btn.clicked.connect(self._show_breakdown)
+        period_row.addWidget(self.how_btn)
+        comp_card.body.addLayout(period_row)
         crow = QHBoxLayout()
         self.donut = DonutChart()
-        self.donut.setMinimumSize(150, 150)
-        crow.addWidget(self.donut, 1)
+        self.donut.setFixedSize(280, 280)
+        self.donut.setAccessibleName("Average monthly spending by group")
+        crow.addStretch()
+        crow.addWidget(self.donut)
+        crow.addSpacing(16)
         self.legend = QVBoxLayout()
         self.legend.setSpacing(7)
         self.legend.addStretch(1)
-        # The score beside this card speaks in shares of *income* ("64% needs");
-        # these are shares of *spending* ("Needs 81%"), so the legend says so.
         self.legend_caption = hint("Share of spending")
         self.legend.insertWidget(0, self.legend_caption)
         legend_host = QWidget()
         legend_host.setLayout(self.legend)
         legend_host.setFixedWidth(210)
         crow.addWidget(legend_host)
+        crow.addStretch()
         comp_card.body.addLayout(crow)
 
         sug_card = Card("Possible spending changes")
@@ -161,29 +169,36 @@ class InsightsPage(QWidget):
         self.sug_scroll.setWidget(self.sug_host)
         sug_card.body.addWidget(self.sug_scroll)
 
-        # The score panel is the tallest block of prose on the page and the one
-        # most often in the way once it has been read. Putting it above a
-        # divider lets it be folded down to a strip without losing it.
-        bottom = hsplit(comp_card, sug_card, sizes=[560, 440])
-        # Wide enough for the donut and its 210px legend side by side; narrower
-        # than this the legend's figures were cut off at the window's minimum width.
-        comp_card.setMinimumWidth(404)
-        for c in (self.score_card, comp_card, sug_card):
-            c.setMinimumHeight(330 if c is self.score_card else 300)
-            c.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        self.body_split = vsplit(self.score_card, bottom, sizes=[330, 380])
-        root.addWidget(self.body_split, 1)
+        comp_card.setMinimumWidth(510)
+        root.addWidget(comp_card)
+        root.addWidget(self.score_card)
+        self.sug_card = sug_card
+        self.sug_scroll.setMinimumHeight(160)
+        root.addWidget(sug_card)
         # Where the money went, month by month and by category. Folded: they back
         # up the figures above and used to sit under Home's net worth chart.
         self.charts = SpendingCharts(main)
         root.addWidget(self.charts)
+        root.addStretch()
+        self.period.currentIndexChanged.connect(self._change_period)
+
+    def _change_period(self):
+        prefs.app_settings().setValue("spending_months", self.period.currentData())
+        self.refresh()
+
+    def _period_transactions(self, tx):
+        end = pd.Timestamp.today().normalize().replace(day=1)
+        start = end - pd.DateOffset(months=self.period.currentData())
+        self.period_note.setText(f"{start:%b %Y} – {end - pd.Timedelta(days=1):%b %Y}"
+                                 " · Recent months carry more weight.")
+        return tx.loc[(tx.date >= start) & (tx.date < end)]
 
     # ---------------------------------------------------------------
     def _show_breakdown(self):
         from .spending_details import SpendingDetailsDialog
         try:
             self.refresh()
-            details = monthly_breakdown(self.store.transactions())
+            details = monthly_breakdown(self._period_transactions(self.store.transactions()))
             _, html = self._nerd_panel()
             accounts = {a.id: a.name for a in self.store.accounts()}
             SpendingDetailsDialog(details, html, accounts, self).exec()
@@ -205,26 +220,33 @@ class InsightsPage(QWidget):
     def refresh(self) -> None:
         tx = self.store.transactions()
         self.charts.refresh(tx)
-        agg = monthly_aggregates(tx)
-        has = bool(agg is not None and agg.income > 0)
-        # With nothing to score the page says so once, instead of showing a ghost
-        # donut and two cards that explain their own emptiness.
-        self.first_use.setVisible(not has)
-        if not has:
+        ledger_empty = tx.empty
+        self.first_use.setVisible(ledger_empty)
+        if ledger_empty:
             self.first_use.sync(setup_stage(self.store))
-        self.body_split.setVisible(has)
-        self.charts.setVisible(has)
-        self.score_card.setVisible(has)
-        if not has:
-            self._agg = self._score = None
-            self._clear_legend()
+        self.composition.setVisible(not ledger_empty)
+        self.charts.setVisible(not ledger_empty)
+        tx = self._period_transactions(tx) if not ledger_empty else tx
+        agg = monthly_aggregates(tx)
+        self._agg = agg
+        slices = ([(label, value, theme.SPENDING_COLORS.get(label, colour))
+                   for label, value, colour in breakdown(agg)] if agg else [])
+        total = agg.spending if agg else 0
+        self.donut.set_data(slices, "per month" if total else "", fmt_money(total) if total else "")
+        self.donut.setAccessibleDescription(f"Average monthly spending {fmt_money(total)}")
+        self._rebuild_legend(slices, total)
+        self.legend_caption.setText("Share of spending" if total else "No spending in this period")
+        scored = bool(agg and agg.income > 0)
+        self.score_card.setVisible(scored)
+        self.sug_card.setVisible(scored)
+        if not scored:
+            self._score = None
             self._clear_suggestions()
-            self.donut.set_data([])
             return
 
         # score
         sc = spending_score(agg)
-        self._agg, self._score = agg, sc
+        self._score = sc
         col = _grade_color(sc.value)
         self.grade.setText(sc.letter)
         self.grade.setStyleSheet(f"font-size: 58px; font-weight: 700; color: {col};")
@@ -242,14 +264,8 @@ class InsightsPage(QWidget):
         self.verdict.setText(sc.headline)
         self.verdict.setStyleSheet(f"font-size: 13px; color: {col};")
         self.provisional.setVisible(sc.provisional)
-        self.window_note.setText(window_note(agg))
-
-        # composition
-        # The groups' colours belong to the theme, not to the arithmetic.
-        slices = [(label, value, theme.SPENDING_COLORS.get(label, colour))
-                  for label, value, colour in breakdown(agg)]
-        self.donut.set_data(slices, "spending", fmt_money(agg.spending))
-        self._rebuild_legend(slices, agg.spending)
+        self.window_note.setText(f"Based on {agg.n_months} complete month"
+                                 f"{'s' if agg.n_months != 1 else ''} with recorded activity.")
 
         # suggestions
         self._rebuild_suggestions(suggestions(agg, self.store.recurring(), tx))
@@ -261,10 +277,9 @@ class InsightsPage(QWidget):
         sc = getattr(self, "_score", None)
         agg = getattr(self, "_agg", None)
         if sc is None or agg is None:
-            return title, "<p>Nothing scored yet — import some transactions.</p>"
-        from ..insights import (FESR_TARGET, HALF_LIFE_MONTHS, LOOKBACK_MONTHS,
-                                SAVINGS_TARGET, weight_shares)
-        sh = weight_shares()
+            return title, "<p>The score needs recorded income in the selected period.</p>"
+        from ..insights import (FESR_TARGET, HALF_LIFE_MONTHS,
+                                SAVINGS_TARGET)
         rows = [
             "<h3>Two sub-scores, blended</h3>",
             "<table>",
@@ -308,17 +323,9 @@ class InsightsPage(QWidget):
             f"<td>{fmt_money(agg.surplus, signed=True)}</td></tr>",
             "</table>",
             "<h3>The window</h3>",
-            f"<p>{agg.n_months} complete months contribute, up to "
-            f"{LOOKBACK_MONTHS}, each weighted by an exponential decay with a "
-            f"{HALF_LIFE_MONTHS:.0f}-month half-life. The most recent quarter "
-            f"therefore carries about {sh[3] * 100:.0f}% of the answer, the "
-            f"last six months about {sh[6] * 100:.0f}%, and anything beyond a "
-            f"year is a rounding error.</p>",
-            f"<p class='m'>A hard \"last three months\" window would throw away "
-            f"usable history and put a cliff at the boundary — a big purchase "
-            f"silently stops counting the day it ages out. The decay has no "
-            f"edge to fall off. The current, incomplete month is "
-            f"{'excluded' if agg.partial_current else 'included'}.</p>",
+            f"<p>{agg.n_months} months with recorded activity contribute within the "
+            f"selected {self.period.currentData()}-month window. Each month’s weight halves "
+            f"for every {HALF_LIFE_MONTHS:.0f} months of age. The current month is excluded.</p>",
         ]
         if sc.provisional:
             rows.append(
@@ -338,6 +345,7 @@ class InsightsPage(QWidget):
 
     def _rebuild_legend(self, slices, total: float) -> None:
         self._clear_legend()
+        self.legend.addStretch(1)
         self.legend.addWidget(self.legend_caption)
         for lbl, val, col in slices:
             row = QWidget()

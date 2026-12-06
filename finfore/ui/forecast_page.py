@@ -535,6 +535,84 @@ class ForecastPage(QWidget):
         cv.setContentsMargins(0, 0, 6, 0)
         cv.setSpacing(12)
 
+        ev = CollapsibleCard("What-if events", expanded=True)
+        self.event_box = QVBoxLayout()
+        self.event_box.setSpacing(3)
+        ev.body.addLayout(self.event_box)
+        event_form = QFormLayout()
+        event_form.setSpacing(8)
+        event_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        event_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.e_name = QLineEdit()
+        self.e_name.setPlaceholderText("New car, medical bill, bonus…")
+        self.e_amount = _money_spin(-1_000_000, 1_000_000)
+        self.e_when = QDateEdit()
+        self.e_when.setCalendarPopup(True)
+        self.e_when.setDate(QDate.currentDate().addMonths(6))
+        self.e_when.setDisplayFormat("MMM d, yyyy")
+        self.e_when.setMinimumDate(QDate.currentDate().addDays(1))
+        self.e_name.setAccessibleName("Event name")
+        self.e_amount.setAccessibleName("Event amount")
+        self.e_when.setAccessibleName("Event date")
+        self.e_repeat = QComboBox()
+        # Match the history selector: do not cache the widest item's size on
+        # first show, before fonts or the control-column width have settled.
+        self.e_repeat.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.e_repeat.setMinimumContentsLength(10)
+        for key, label in EVENT_REPEATS.items():
+            self.e_repeat.addItem(label, key)
+        self.e_repeat.setAccessibleName("Event repeat interval")
+        self.e_repeat.setToolTip(
+            "The amount applies to each occurrence. Month-based repeats keep the "
+            "original day, using the last day in shorter months.")
+        self.e_when_label = QLabel("Date")
+        self.e_until_enabled = QCheckBox("End date")
+        self.e_until_enabled.setAccessibleName("Set an end date for this event")
+        self.e_until = QDateEdit(QDate.currentDate().addYears(1))
+        self.e_until.setCalendarPopup(True)
+        self.e_until.setDisplayFormat("MMM d, yyyy")
+        self.e_until.setAccessibleName("Event end date, inclusive")
+        self.e_until_enabled.toggled.connect(self.e_until.setEnabled)
+        self.e_until.setEnabled(False)
+        self.e_repeat.currentIndexChanged.connect(self._sync_event_repeat)
+        event_form.addRow("Name", self.e_name)
+        event_form.addRow("Amount", self.e_amount)
+        event_form.addRow("Repeat", self.e_repeat)
+        event_form.addRow(self.e_when_label, self.e_when)
+        event_form.addRow(self.e_until_enabled, self.e_until)
+        ev.body.addLayout(event_form)
+        self.event_edit_note = hint("")
+        self.event_edit_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.event_edit_note.hide()
+        ev.body.addWidget(self.event_edit_note)
+        event_actions = QWidget()
+        erow = FlowLayout(event_actions, spacing=6)
+        add_ev = QPushButton("Add event")
+        add_ev.clicked.connect(self._add_event)
+        erow.addWidget(add_ev)
+        self.add_event_btn = add_ev
+        self.cancel_event_btn = QPushButton("Cancel edit")
+        self.cancel_event_btn.clicked.connect(self._cancel_event_edit)
+        self.cancel_event_btn.hide()
+        erow.addWidget(self.cancel_event_btn)
+        action_policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        action_policy.setHeightForWidth(True)
+        event_actions.setSizePolicy(action_policy)
+        ev.body.addWidget(event_actions)
+        self.event_error = hint("")
+        self.event_error.setTextFormat(Qt.TextFormat.PlainText)
+        self.event_error.setStyleSheet(f"color: {theme.RED};")
+        self.event_error.hide()
+        ev.body.addWidget(self.event_error)
+        ev.body.addWidget(hint(
+            "Use a negative amount for a cost and a positive amount for income. "
+            "Repeating events apply that amount each time, in addition to your "
+            "existing spending. They do not create ledger transactions."))
+        self._sync_event_repeat()
+        cv.addWidget(ev)
+        self.event_card = ev
+
         proj = Card("Projection")
         proj.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         form = QFormLayout()
@@ -648,7 +726,8 @@ class ForecastPage(QWidget):
         self.history_refit.toggled.connect(self._history_changed)
         cv.addWidget(self.history_card)
 
-        spend = CollapsibleCard("Income and spending", expanded=True)
+        spend = CollapsibleCard("Income and spending", expanded=False)
+        self.spending_controls = spend
         self.income_slider = SliderRow("Income", 50, 150, 100)
         spend.body.addWidget(self.income_slider)
         self.cat_box = QVBoxLayout()
@@ -687,84 +766,6 @@ class ForecastPage(QWidget):
         debt.body.addWidget(self.snowball)
         cv.addWidget(debt)
         self.debt_card = debt
-
-        ev = CollapsibleCard("What-if events", expanded=False)
-        self.event_box = QVBoxLayout()
-        self.event_box.setSpacing(3)
-        ev.body.addLayout(self.event_box)
-        event_form = QFormLayout()
-        event_form.setSpacing(8)
-        event_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        event_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        self.e_name = QLineEdit()
-        self.e_name.setPlaceholderText("New car, medical bill, bonus…")
-        self.e_amount = _money_spin(-1_000_000, 1_000_000)
-        self.e_when = QDateEdit()
-        self.e_when.setCalendarPopup(True)
-        self.e_when.setDate(QDate.currentDate().addMonths(6))
-        self.e_when.setDisplayFormat("MMM d, yyyy")
-        self.e_when.setMinimumDate(QDate.currentDate().addDays(1))
-        self.e_name.setAccessibleName("Event name")
-        self.e_amount.setAccessibleName("Event amount")
-        self.e_when.setAccessibleName("Event date")
-        self.e_repeat = QComboBox()
-        # Match the history selector: do not cache the widest item's size on
-        # first show, before fonts or the control-column width have settled.
-        self.e_repeat.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.e_repeat.setMinimumContentsLength(10)
-        for key, label in EVENT_REPEATS.items():
-            self.e_repeat.addItem(label, key)
-        self.e_repeat.setAccessibleName("Event repeat interval")
-        self.e_repeat.setToolTip(
-            "The amount applies to each occurrence. Month-based repeats keep the "
-            "original day, using the last day in shorter months.")
-        self.e_when_label = QLabel("Date")
-        self.e_until_enabled = QCheckBox("End date")
-        self.e_until_enabled.setAccessibleName("Set an end date for this event")
-        self.e_until = QDateEdit(QDate.currentDate().addYears(1))
-        self.e_until.setCalendarPopup(True)
-        self.e_until.setDisplayFormat("MMM d, yyyy")
-        self.e_until.setAccessibleName("Event end date, inclusive")
-        self.e_until_enabled.toggled.connect(self.e_until.setEnabled)
-        self.e_until.setEnabled(False)
-        self.e_repeat.currentIndexChanged.connect(self._sync_event_repeat)
-        event_form.addRow("Name", self.e_name)
-        event_form.addRow("Amount", self.e_amount)
-        event_form.addRow("Repeat", self.e_repeat)
-        event_form.addRow(self.e_when_label, self.e_when)
-        event_form.addRow(self.e_until_enabled, self.e_until)
-        ev.body.addLayout(event_form)
-        self.event_edit_note = hint("")
-        self.event_edit_note.setTextFormat(Qt.TextFormat.PlainText)
-        self.event_edit_note.hide()
-        ev.body.addWidget(self.event_edit_note)
-        event_actions = QWidget()
-        erow = FlowLayout(event_actions, spacing=6)
-        add_ev = QPushButton("Add event")
-        add_ev.clicked.connect(self._add_event)
-        erow.addWidget(add_ev)
-        self.add_event_btn = add_ev
-        self.cancel_event_btn = QPushButton("Cancel edit")
-        self.cancel_event_btn.clicked.connect(self._cancel_event_edit)
-        self.cancel_event_btn.hide()
-        erow.addWidget(self.cancel_event_btn)
-        action_policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
-        action_policy.setHeightForWidth(True)
-        event_actions.setSizePolicy(action_policy)
-        ev.body.addWidget(event_actions)
-        self.event_error = hint("")
-        self.event_error.setTextFormat(Qt.TextFormat.PlainText)
-        self.event_error.setStyleSheet(f"color: {theme.RED};")
-        self.event_error.hide()
-        ev.body.addWidget(self.event_error)
-        ev.body.addWidget(hint(
-            "Use a negative amount for a cost and a positive amount for income. "
-            "Repeating events apply that amount each time, in addition to your "
-            "existing spending. They do not create ledger transactions."))
-        self._sync_event_repeat()
-        cv.addWidget(ev)
-        self.event_card = ev
 
         goals = CollapsibleCard("Goals", expanded=False)
         self.follow_goals = WrappedCheckBox("Use Goals funding plan")
@@ -848,10 +849,10 @@ class ForecastPage(QWidget):
         picker.addWidget(self.show_analysis)
         # In Simple view the controls stay out of the way until asked for: the page
         # opens on the answer and the chart, with one button for "what if".
-        self.try_btn = QPushButton("Try a change")
+        self.try_btn = QPushButton("What-if events")
         self.try_btn.setObjectName("small")
         self.try_btn.setCheckable(True)
-        self.try_btn.setToolTip("Change income or spending and watch the forecast move")
+        self.try_btn.setToolTip("Try a one-time or repeating change and see its effect on the forecast")
         self.try_btn.toggled.connect(self._apply_drawer)
         self.try_btn.setVisible(False)
         picker.addWidget(self.try_btn)
@@ -913,6 +914,8 @@ class ForecastPage(QWidget):
         self.risk.setWordWrap(True)
         self.risk.setTextFormat(Qt.TextFormat.PlainText)
         verdict.addWidget(self.risk)
+        self.input_note = hint("")
+        right.addWidget(self.input_note)
         # "Caused by what?" is the next question every dated warning provokes,
         # and it only has an answer worth giving for a bounded dip — so the
         # button appears exactly when there is something nameable to name.
@@ -1323,9 +1326,12 @@ class ForecastPage(QWidget):
         """In Simple view the controls are a drawer; in Everything they are the column."""
         wanted = (not self._simple) or self.try_btn.isChecked()
         was_open = self.control_scroll.isVisibleTo(self)
-        self.try_btn.setText("Hide changes" if self.try_btn.isChecked() else "Try a change")
+        self.try_btn.setText("Hide changes" if self.try_btn.isChecked() else "What-if events")
         self.control_scroll.setVisible(wanted)
         if wanted and not was_open:
+            if self._simple:
+                self.event_card.set_expanded(True)
+                self.control_scroll.verticalScrollBar().setValue(0)
             total = max(self.forecast_split.width(), 700)
             self.forecast_split.setSizes([356, total - 356])
 
@@ -1477,6 +1483,8 @@ class ForecastPage(QWidget):
             plot.clear()
         self.cash_series.reset()
         self.nw_series.reset()
+        self.input_note.clear()
+        self.input_note.hide()
         self.risk.clear()
         self.risk_detail.clear()
         self.risk_toggle.setChecked(False)
@@ -2391,6 +2399,15 @@ class ForecastPage(QWidget):
         self.income_slider.set_monthly_reference(res.monthly_income_reference)
         for row in self._cat_sliders:
             row.set_monthly_reference(res.monthly_spending_reference.get(row.name, 0.0))
+        schedule = ("bills and pay re-estimated from the selected history" if res.recurring_refitted
+                    else "enabled bills and pay from Detected bills & pay")
+        weeks = (f"{res.history_weeks} weeks of variable spending" if res.history_weeks >= 4
+                 else "too little history to sample variable spending")
+        plan = ("Uses your saved Monthly budget edits and Goals funding." if res.spending_plan_applied
+                else "Uses Goals funding. No monthly budget has been saved." if scenario.follow_goal_plan
+                else "Monthly budget and Goals funding are off.")
+        self.input_note.show()
+        self.input_note.setText(f"Based on your balances, {schedule}, and {weeks}. {plan}")
         if res.history_first:
             self.history_note.setText(
                 f"{res.history_weeks} complete weeks · "

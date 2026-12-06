@@ -202,8 +202,9 @@ class FreshnessTests(unittest.TestCase):
 
 class HomeVerdictTests(LedgerFixture, unittest.TestCase):
     def verdict(self):
-        self.go('Overview')
-        return self.win.current_page()
+        page = self.go('Overview')
+        page.review_toggle.setChecked(True)
+        return page
 
     def test_ten_days_of_statements_do_not_earn_an_on_track(self):
         self.add_ledger(9, 0)
@@ -366,14 +367,16 @@ class HomeOrderTests(Fixture, unittest.TestCase):
     def test_the_chart_comes_before_what_needs_a_look(self):
         dash = self.go('Overview')
         top = lambda w: w.mapTo(dash.body, dash.body.rect().topLeft()).y()
+        dash.review_toggle.click()
+        self.settle()
         self.assertLess(top(dash.hist_card), top(dash.needs_look))
-        self.assertLess(top(dash.stats_w), top(dash.hist_card))
+        self.assertLess(top(dash.hist_card), top(dash.stats_w))
 
     def test_the_chart_starts_higher_on_the_page_than_it_did_under_the_strip(self):
         dash = self.go('Overview')
         top = lambda w: w.mapTo(dash.body, dash.body.rect().topLeft()).y()
-        figures_bottom = top(dash.stats_w) + dash.stats_w.height()
-        self.assertLessEqual(top(dash.hist_card) - figures_bottom, 24)
+        self.assertGreaterEqual(top(dash.hist_card), 0)
+        self.assertLessEqual(top(dash.hist_card), 24)
 
 
 class CalendarTodayTests(Fixture, unittest.TestCase):

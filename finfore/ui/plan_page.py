@@ -43,17 +43,17 @@ class PlanPage(QWidget):
         self.verdict.setWordWrap(True)
         self.verdict.setTextFormat(Qt.TextFormat.PlainText)
         self.verdict.setObjectName('headline')
-        layout.addWidget(self.verdict)
+        root.addWidget(self.verdict)
         self.equation = hint('')
-        layout.addWidget(self.equation)
+        root.addWidget(self.equation)
         self.setup = hint('')
         layout.addWidget(self.setup)
         self.import_btn = QPushButton('Import a CSV…')
         self.import_btn.clicked.connect(self._setup_action)
         layout.addWidget(self.import_btn, alignment=Qt.AlignmentFlag.AlignLeft)
-        budget = Card('Your monthly spending plan')
-        budget.body.addWidget(hint('Start with recent history, then override what has changed. '
-            'This is a reusable monthly plan; recorded funding below tracks what you actually set aside.'))
+        budget = Card('Set your monthly amounts')
+        budget.body.addWidget(hint('Start with take-home income, then review spending, reserves and investing. '
+            'Select Edit beside any amount you want to change. Clear Edit to use the estimate again.'))
         self.boxes, self.checks = {}, {}
         self.table = self._budget_table(LABELS)
         self.table.setAccessibleName('Monthly budget lines')
@@ -67,14 +67,14 @@ class PlanPage(QWidget):
         layout.addWidget(budget)
         categories = CollapsibleCard('Adjust individual spending categories', expanded=False)
         categories.body.addWidget(hint('Change dining, subscriptions or another category to make room for goals. '
-            'These amounts feed the totals above. Turn off a total override before editing its categories.'))
+            'These amounts feed the totals above. Clear Edit on a total to change its individual categories.'))
         self.category_table = self._budget_table(CATEGORY_LABELS)
         self.category_table.setAccessibleName('Spending categories')
         self.category_table.setMinimumHeight(260)
         categories.body.addWidget(self.category_table)
         layout.addWidget(categories)
         self._tables = [(self.table, LABELS), (self.category_table, CATEGORY_LABELS)]
-        funding = Card('Goal funding')
+        funding = Card('Decide how much goes to goals')
         # One allowance for the whole planning loop. It is typed on the Goals tab
         # and saved as it is typed; this page only shows it, and offers to adopt
         # what the budget above leaves over.
@@ -85,9 +85,8 @@ class PlanPage(QWidget):
         self.use_btn.setObjectName('small')
         self.use_btn.clicked.connect(self._use_available)
         funding.body.addWidget(self.use_btn, alignment=Qt.AlignmentFlag.AlignLeft)
-        funding.body.addWidget(hint('Shares follow the priority and split on the Goals tab. Regular loan '
-            'payments are already budgeted above. The allowance saves as you type there; saving this '
-            'plan keeps it.'))
+        funding.body.addWidget(hint('Use the allowance button to update Goals immediately, or enter a different '
+            'allowance on the Goals tab. Save monthly budget keeps an allowance you have chosen.'))
         self.goal_table = QTableWidget(0, 4)
         self.goal_table.setHorizontalHeaderLabels(['Goal / loan', 'Planned extra / mo', 'Set aside this month', 'Still saved'])
         self.goal_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -114,7 +113,7 @@ class PlanPage(QWidget):
         root.addWidget(self.scroll)
         footer = QWidget()
         flow = FlowLayout(footer, spacing=8)
-        self.save_btn = QPushButton('Save spending plan')
+        self.save_btn = QPushButton('Save monthly budget')
         self.save_btn.setObjectName('primary')
         self.save_btn.clicked.connect(self._save)
         reload_btn = QPushButton('Reload saved plan')
@@ -128,7 +127,7 @@ class PlanPage(QWidget):
 
     def _budget_table(self, labels):
         table = QTableWidget(len(labels), 4)
-        table.setHorizontalHeaderLabels(['Monthly amount', 'Detected', 'Override', 'Your plan'])
+        table.setHorizontalHeaderLabels(['Budget line', 'Estimate', 'Edit', 'Monthly amount'])
         # Each row holds a checkbox and an amount box; Tab goes box to box and then on
         # past the table instead of circling the cells.
         table.setTabKeyNavigation(False)
@@ -142,8 +141,8 @@ class PlanPage(QWidget):
         for row, (key, label) in enumerate(labels.items()):
             table.setItem(row, 0, QTableWidgetItem(label))
             table.setItem(row, 1, QTableWidgetItem(''))
-            check = QCheckBox()
-            check.setAccessibleName(f'Override {label}')
+            check = QCheckBox('Edit')
+            check.setAccessibleName(f'Edit {label}')
             box = _money_spin(0, 1e9)
             box.setAccessibleName(label)
             table.setCellWidget(row, 2, check)
@@ -207,6 +206,9 @@ class PlanPage(QWidget):
         self.boxes[key].setEnabled(self.checks[key].isChecked())
         if not self.checks[key].isChecked():
             self.boxes[key].setValue(calculate_plan(self.store, {}).detected[key])
+        else:
+            self.boxes[key].setFocus()
+            self.boxes[key].selectAll()
         self._changed()
 
     def _setup_action(self) -> None:
@@ -228,7 +230,7 @@ class PlanPage(QWidget):
         self.setup.setVisible(not self._ready)
         self.import_btn.setVisible(not self._ready)
         stage = setup_stage(self.store)
-        manual = ('type your own amounts below: tick Override on a row and enter $0 '
+        manual = ('type your own amounts below: select Edit on each income and spending row and enter $0 '
                   'where nothing is planned.')
         self.setup.setText({
             NO_ACCOUNTS: 'Doug builds this plan from one complete month of your statements. '
@@ -271,27 +273,24 @@ class PlanPage(QWidget):
         self.use_btn.setText(f'Use {dollars(available)} as my allowance')
         self.use_btn.setVisible(self._ready and differs)
         remaining = plan.remaining(budget)
-        if stored is None:
-            # With no allowance chosen there is nothing to be "left unassigned"
-            # against: the page used to subtract its own figure from itself and
-            # report $0.00, while Goals planned with a different one. Say what the
-            # budget leaves; the line below names what Goals is using meanwhile.
-            self.verdict.setText(f'{dollars(available)} / month available for goals and extra debt'
-                                 if self._ready else 'Monthly plan not ready')
-            colour = theme.TEXT if not self._ready else theme.ACCENT
+        # Without a chosen allowance, show the full amount available (or the
+        # shortfall) before allocating anything to Goals.
+        result = plan.available if stored is None else remaining
+        if result < -.005:
+            description = 'over budget'
+        elif stored is None:
+            description = 'available for goals and extra debt'
         else:
-            self.verdict.setText((f'{dollars(abs(remaining))} / month ' +
-                ('over budget' if remaining < -.005 else 'left unassigned'))
-                if self._ready else 'Monthly plan not ready')
-            colour = (theme.TEXT if not self._ready else theme.RED if remaining < -.005
-                      else theme.ACCENT)
+            description = 'left unassigned'
+        self.verdict.setText(f'{dollars(abs(result))} / month {description}'
+                             if self._ready else 'Monthly plan not ready')
+        colour = theme.TEXT if not self._ready else theme.RED if result < -.005 else theme.ACCENT
         self.verdict.setStyleSheet(f'color: {colour};')
-        self.equation.setText(
-            (f'{dollars(plan.amounts["income"])} income − {dollars(plan.expenses)} spending, '
-             f'reserves and investing = {dollars(available)} available.' if stored is None else
-             f'{dollars(plan.amounts["income"])} income − '
-             f'{dollars(plan.expenses)} spending, reserves and investing − {dollars(budget)} goals and extra debt.')
-            if self._ready else '')
+        equation = (f'{dollars(plan.amounts["income"])} income − '
+                    f'{dollars(plan.expenses)} spending, reserves and investing')
+        if stored is not None:
+            equation += f' − {dollars(budget)} goals and extra debt'
+        self.equation.setText(f'{equation} = {dollars(result)}.' if self._ready else '')
         self.equation.setVisible(self._ready)       # the setup paragraph says it once
         n = plan.details.aggregates.n_months if plan.details else 0
         self.source.setText((f'History uses {n} complete months; recent months count more. '
@@ -344,8 +343,16 @@ class PlanPage(QWidget):
             'contributions and goal-directed loan payments. Reserves stay in cash; '
             'goal earmarks retain their cash or investment holdings. '
             'Saving a plan does not move money.')
-        self.state.setText('Complete income and spending first' if not self._ready else 'Unsaved changes' if self._dirty else
-                           'Saved monthly plan' if self.store.get_setting('spending_plan') is not None else 'Preview — save to use on Goals')
+        if not self._ready:
+            missing = len(_HISTORY_LINES - plan.overrides.keys())
+            state = f'Enter {missing} more monthly amount' + ('s' if missing != 1 else '')
+        elif self._dirty:
+            state = 'Unsaved changes'
+        elif self.store.get_setting('spending_plan') is None:
+            state = 'Preview — save to use on Goals'
+        else:
+            state = 'Saved monthly plan'
+        self.state.setText(state)
         self.save_btn.setEnabled(self._ready and (self._dirty or self.store.get_setting('spending_plan') is None))
 
     def _selected_goal(self):

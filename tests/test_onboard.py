@@ -91,7 +91,7 @@ class StageTests(Fixture, unittest.TestCase):
 
 
 class EmptyPageTests(Fixture, unittest.TestCase):
-    PAGES = (('Spending', 'Your spending will show up here', 'body_split'),
+    PAGES = (('Spending', 'Your spending will show up here', 'composition'),
              ('Calendar', 'Your bills and paydays will show up here', 'body'),
              ('Recurring', 'No bills or paychecks found yet', 'table'))
 
@@ -146,6 +146,30 @@ class EmptyPageTests(Fixture, unittest.TestCase):
         with patch.object(page, '_redetect') as again:
             page.first_use._act()
         again.assert_called_once()
+
+
+class SpendingPeriodTests(Fixture, unittest.TestCase):
+    def test_period_filters_complete_calendar_months_including_expense_only_months(self):
+        self.add_account()
+        account = self.store.accounts()[0]
+        this_month = pd.Timestamp.today().normalize().replace(day=1)
+        self.store.add_transactions(pd.DataFrame([
+            dict(account_id=account.id, date=this_month - pd.DateOffset(months=age),
+                 description=category, amount=amount, category=category, import_hash=str(i))
+            for i, (age, amount, category) in enumerate([
+                (0, -900, 'Groceries'), (1, -90, 'Groceries'), (2, -30, 'Groceries'),
+                (2, 4000, 'Income'), (4, -600, 'Groceries')])]))
+        page = self.go('Spending')
+        page.period.setCurrentIndex(page.period.findData(1))
+        self.assertEqual(page._agg.spending, 90)
+        self.assertTrue(page.donut.isVisibleTo(page))
+        self.assertFalse(page.score_card.isVisibleTo(page))
+        page.period.setCurrentIndex(page.period.findData(3))
+        self.assertGreater(page._agg.spending, 30)
+        self.assertLess(page._agg.spending, 90)
+        self.assertTrue(page.score_card.isVisibleTo(page))
+        self.assertEqual(page._agg.n_months, 2)
+        self.assertEqual(prefs.app_settings().value('spending_months', type=int), 3)
 
 
 class DataHidesThePanelsTests(Fixture, unittest.TestCase):
@@ -267,6 +291,18 @@ class PlanSetupTests(Fixture, unittest.TestCase):
         with patch.object(self.win, 'add_account') as dialog:
             page.import_btn.click()
         dialog.assert_called_once()
+
+    def test_budget_shows_a_shortfall_before_any_goal_allowance_is_chosen(self):
+        page = self.plan()
+        for key in ('income', 'essential', 'debt', 'frivolous', 'giving', 'unknown'):
+            page.checks[key].setChecked(True)
+        page.boxes['income'].setValue(500)
+        page.boxes['essential'].setValue(700)
+        self.assertIn('$200.00 / month over budget', page.verdict.text())
+        self.assertTrue(page.save_btn.isEnabled())
+        page.checks['essential'].setChecked(False)
+        self.assertFalse(page.save_btn.isEnabled())
+        self.assertIn('1 more monthly amount', page.state.text())
 
     def test_with_an_account_the_button_imports(self):
         self.add_account()

@@ -1,6 +1,20 @@
-## 2.0.0 — automatic bank syncing, loan activity tracking, and steadier category menus
+## 2.1.0 — net worth history, spending periods, and what-if events
 
-- **Automatic bank syncing via a private setup file.** If you receive a private `.fwdinvite` setup file, install this update and double-click the file. Confirm the prompt, then choose **Connect a bank** to sign in through your browser and pick which checking, savings, credit card, or loan accounts to sync. Sandbox test files open a separate test ledger (reopen anytime under **File → Open Sandbox bank test…**); real-bank files sync directly into your normal Doug ledger when Doug opens and every 30 minutes. You can delete the `.fwdinvite` file afterward. Existing CSV imports and reviewed categories are preserved, and any uncertain matches or bank corrections wait for your review under **File → Review bank changes…**.
-- **Loan balances and activity on Dashboard.** Connected loan accounts record bank-reported principal balances and mark posted loan activity directly on the Dashboard history chart.
-- **Steadier category dropdowns and window fit.** Category menus now scroll cleanly within the window instead of spilling off-screen, categorizing uncategorized transactions no longer crashes the app, and the main window fits more comfortably on smaller screens.
-- **WSL linked bank ledger on Windows.** If you already run the real-bank pilot in WSL on the same PC, choose **File → Open linked bank ledger…** to sync a Windows copy using the existing connection.
+- **Startup.** Doug shows a splash screen while it opens your ledger.
+- **Overview.** Net worth history is the first chart you see. The balances below
+  show how your net worth adds up. Open **Show outlook and items to review**
+  for the 90-day estimate, changes to recurring bills, and items that need attention.
+- **Spending.** The larger donut shows where your money went in a typical month.
+  Choose 1, 3, 6, 12, or 24 full calendar months. The donut, habits score, and
+  transaction breakdown use that period. You can still see spending for a
+  period with no recorded income.
+- **Monthly budget.** Select **Edit** beside an estimate to enter your own
+  monthly amount. The amount left or over budget stays visible as you scroll.
+  Select **Save monthly budget** when the figures are ready to use.
+- **Forecast.** Select **What-if events** in Simple view to try a purchase or a
+  change in income. In Everything view, the event editor opens at the top of the
+  controls. The forecast now shows where its bills, pay, and variable spending
+  come from and whether it uses your saved monthly budget and Goals funding.
+- **Graph colors.** Open **View → Graph line colors** to choose colors for
+  cash, net worth, debt, and other line groups. Doug remembers your choices.
+  **Restore theme colors** brings back the defaults.

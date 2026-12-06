@@ -55,7 +55,7 @@ There are five sections in the sidebar:
 
 | Section | What it contains |
 |---|---|
-| Home | An answer first (where your cash is heading); then your balances, your history, and anything that needs a look. Tabs: Overview, Spending |
+| Home | Net worth history and balances on Overview, with spending by category on Spending |
 | Accounts | Balances: account balances, dates, loan terms, and investment assumptions. Transactions: imported transactions, search, and category corrections |
 | Bills & payday | Calendar of scheduled items; Detected bills & pay |
 | Plan | Goals: your goals, their order, and your monthly allowance. Monthly budget: monthly spending amounts and actual goal funding |
@@ -307,12 +307,17 @@ or move an actual bank payment.
 
 ## 5. Check spending and goals
 
-**Home → Overview** opens with the verdict and your figures, then net worth history, then anything under **Needs a look** at the bottom. Use its account selector,
-date ranges, and Layers menu to choose what to inspect; **Expand** gives the
-chart the page. If a reconciliation notice appears, **Details** opens the full
-explanation.
+**Home → Overview** opens with net worth history. Choose accounts and a date
+range, or use **Layers** to isolate a line. **Expand** gives the chart the full
+page. The balances below show how net worth is calculated. Open **Show outlook
+and items to review** for the 90-day estimate, changes to recurring bills, and
+items that need attention. **View → Graph line colors** lets you change the
+colors used across charts or restore the theme defaults.
 
-**Home → Spending** shows category totals and a spending score.
+**Home → Spending** opens with a donut showing average monthly spending.
+Choose 1, 3, 6, 12, or 24 full calendar months. The donut, habits score, and
+transaction breakdown use the same period. Recent months carry more weight.
+The score requires income in the selected period.
 The score uses the 50/30/20 guideline as a benchmark, not a budget tailored
 to you. It compares spending on wants with spending on needs, and savings with income.
 A high score does not guarantee that you have enough cash to pay a bill.
@@ -329,7 +334,7 @@ goal keeps its own progress when you change priorities; your checking balance
 does not automatically fund every purchase. Creating or funding a goal in Doug
 does not transfer money between accounts.
 
-On **Plan**, review detected income and spending, then check **Override** for
+On **Plan → Monthly budget**, review estimated income and spending, then select **Edit** for
 amounts that have changed. Essentials and regular debt payments are separate:
 recorded debt payments are removed from essentials before the debt line is
 calculated. That line uses the higher of recorded payments or current loan
@@ -346,7 +351,7 @@ individual categories. Category amounts are included in their totals once.
 There is one monthly allowance for goals and extra debt. You type it on the
 **Goals** tab, and it saves as you type. **Monthly budget** shows it, and shows what
 the budget leaves available; if they differ, **Use $X as my allowance** adopts the
-budget's figure. Press **Save spending plan** to save the budget rows. A chosen
+budget's figure. Press **Save monthly budget** to save the budget rows. A chosen
 allowance is kept; with none chosen, saving makes it follow the budget. Goals uses
 this allowance and its existing priority order. The answer at the top shows what
 remains unassigned or how much the plan exceeds income. Unsaved spending-line
@@ -496,19 +501,16 @@ video player. **Explain → How this works** gives the written explanation and
 assumptions. If the video cannot open, check that the computer has a player for
 MP4 files.
 
-Change income or category spending to test a scenario. In Simple view the
-Forecast page opens on the answer and the chart, with one **Try a change**
-button; it opens the controls (length, cash buffer, income and the three biggest
-spending categories, with What-if events and Goals folded below), and **Hide
-changes** closes them. Everything view keeps the controls beside the chart, with
-the advanced ones too: extra debt payments, investing, and planned expenses or
-income. The chart updates after you finish an adjustment, so there is no refresh
+In Simple view, select **What-if events** to open the event editor beside the
+chart. **Hide changes** closes the controls. Expand **Income and spending**
+to adjust income or individual categories. Everything view keeps the controls
+beside the chart and adds debt, investing, and history settings. The chart updates after you finish an adjustment, so there is no refresh
 button in Simple view. The $1,000 starter buffer line is drawn in Everything view
 only; Simple view keeps the $0 line and your cash buffer.
 **Reset scenario** restores temporary controls; saved events remain in the
 database. Manage goals on Goals, not in a second forecast editor.
 
-Expand **What-if events** to add a planned purchase. Enter its name, the amount
+Under **What-if events**, select a date for a planned purchase. Enter its name, the amount
 **per purchase** (negative for a cost), and a date. **Repeat** offers Once,
 Daily, Weekly, Every 2 weeks, Monthly, Every 3 months, Every 6 months, or Yearly.
 Repeating events also offer an optional **End date**, inclusive. For example,

@@ -415,23 +415,22 @@ class DonutChart(QWidget):
             p.setPen(Qt.PenStyle.NoPen)
             p.drawEllipse(inner)
 
-        # center text
-        if self._center_top or self._center_bottom:
+        if self._center_bottom:
+            amount_font = QFont(self.font())
+            amount_font.setPointSize(15)
+            amount_font.setBold(True)
+            p.setFont(amount_font)
+            p.setPen(QColor(theme.TEXT))
+            amount_box = QRectF(inner)
+            amount_box.translate(0, -8)
+            p.drawText(amount_box, Qt.AlignmentFlag.AlignCenter, self._center_bottom)
+        if self._center_top:
+            p.setFont(self.font())
             p.setPen(QColor(theme.MUTED))
-            f = QFont()
-            f.setPointSize(8)
-            p.setFont(f)
-            p.drawText(inner, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom
-                       if self._center_bottom else Qt.AlignmentFlag.AlignCenter,
-                       self._center_top)
+            caption_box = QRectF(inner)
             if self._center_bottom:
-                p.setPen(QColor(theme.TEXT))
-                f2 = QFont()
-                f2.setPointSize(13)
-                f2.setBold(True)
-                p.setFont(f2)
-                p.drawText(inner, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
-                           self._center_bottom)
+                caption_box.translate(0, 14)
+            p.drawText(caption_box, Qt.AlignmentFlag.AlignCenter, self._center_top)
         p.end()
 
 
@@ -666,11 +665,13 @@ class Swatch(QWidget):
     """A small colour chip used to label chart bands."""
 
     def __init__(self, color: str, alpha: int = 255, width: int = 22,
-                 height: int = 11, line: bool = False, dashed: bool | str = False):
+                 height: int = 11, line: bool = False, dashed: bool | str = False,
+                 graph_band: bool = False):
         super().__init__()
         self.setFixedSize(width, height)
         self._color = color
         self._alpha = alpha
+        self._graph_color = line or graph_band
         self._line = line
         self._dashed = dashed
 
@@ -679,7 +680,8 @@ class Swatch(QWidget):
         from . import theme
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        c = theme.qcolor(self._color, self._alpha)
+        color = theme.graph_color if self._graph_color else theme.qcolor
+        c = color(self._color, self._alpha)
         if self._line:
             pen = QPen(c, 2.4)
             if self._dashed == "dot":
@@ -797,7 +799,7 @@ class LegendToggles(QWidget):
             row = QHBoxLayout(entry)
             row.setContentsMargins(0, 0, 0, 0)
             row.setSpacing(4)
-            row.addWidget(Swatch(color, alpha, line=is_line,
+            row.addWidget(Swatch(color, alpha, line=is_line, graph_band=not is_line,
                                  dashed=("dot" if kind == "dot"
                                          else kind == "dash")))
             lbl = QLabel(label)

@@ -11,6 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QScrollArea
 
 from finfore.ui import theme
@@ -108,6 +109,24 @@ class AppearanceWindowTests(Fixture, unittest.TestCase):
                          ['Dark', 'Light', 'Match my computer'])
         self.assertTrue(actions['dark'].isChecked())
         self.assertIs(theme.current(), theme.DARK)
+
+    def test_custom_cash_color_updates_the_plot_and_survives_a_theme_change(self):
+        page = self.go('Overview')
+
+        def cash_color():
+            return page.hist_series._groups['cash'][0].opts['pen'].color()
+
+        custom = QColor("#ef77ce")
+        with patch("finfore.ui.main_window.QColorDialog.getColor", return_value=custom):
+            self.win.line_actions["blue"].trigger()
+        self.assertEqual(cash_color(), custom)
+        self.assertEqual(self.win._settings.value("graph_colors/blue"), custom.name())
+        self.win.set_appearance("light")
+        self.assertEqual(cash_color(), custom)
+        self.assertEqual(theme.BLUE, theme.LIGHT.blue)
+        self.win._reset_line_colors()
+        self.assertEqual(cash_color(), QColor(theme.LIGHT.blue))
+        self.assertFalse(self.win._settings.contains("graph_colors/blue"))
 
     def test_choosing_light_repaints_in_place_and_is_remembered(self):
         self.win.mode_all.click()

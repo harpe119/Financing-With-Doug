@@ -4,8 +4,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QSignalBlocker, QTimer
-from PyQt6.QtGui import QAction, QActionGroup, QColor, QGuiApplication, QKeySequence
-from PyQt6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QListWidget, QScrollArea,
+from PyQt6.QtGui import QAction, QActionGroup, QColor, QGuiApplication, QIcon, QKeySequence, QPixmap
+from PyQt6.QtWidgets import (QApplication, QButtonGroup, QColorDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QScrollArea,
                              QMainWindow, QMessageBox, QPushButton, QSizePolicy,
                              QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
@@ -94,6 +94,11 @@ class MainWindow(QMainWindow):
         # The palette is chosen before anything is built, so every widget starts
         # out in it rather than being repainted a moment after it appears.
         self._settings = prefs.app_settings()
+        theme.graph_overrides.clear()
+        for role in theme.GRAPH_LINES:
+            value = self._settings.value(f"graph_colors/{role}", "", type=str)
+            if QColor.isValidColorName(value):
+                theme.graph_overrides[role] = QColor(value).name()
         self.appearance = self._settings.value("appearance", "dark", type=str)
         if self.appearance not in dict(APPEARANCES):
             self.appearance = "dark"
@@ -456,6 +461,25 @@ class MainWindow(QMainWindow):
         if self.appearance == "system":
             self._apply_palette()
 
+    def _show_line_colors(self):
+        for role, action in self.line_actions.items():
+            swatch = QPixmap(18, 12)
+            swatch.fill(theme.graph_color(getattr(theme.current(), role)))
+            action.setIcon(QIcon(swatch))
+
+    def _choose_line_color(self, role):
+        initial = theme.graph_color(getattr(theme.current(), role))
+        color = QColorDialog.getColor(initial, self, theme.GRAPH_LINES[role])
+        if color.isValid():
+            theme.graph_overrides[role] = color.name()
+            self._settings.setValue(f"graph_colors/{role}", color.name())
+            self.refresh_current()
+
+    def _reset_line_colors(self):
+        theme.graph_overrides.clear()
+        self._settings.remove("graph_colors")
+        self.refresh_current()
+
     def _apply_palette(self) -> None:
         """Repaint the open window in the chosen palette, in place.
 
@@ -569,6 +593,15 @@ class MainWindow(QMainWindow):
             self.appearance_actions[key] = act
         self.appearance_actions["system"].setToolTip(
             "Light or dark, following your computer's own setting")
+        colors = m_view.addMenu("Graph line colors")
+        self.line_actions = {}
+        for role, label in theme.GRAPH_LINES.items():
+            action = colors.addAction(label + "…")
+            action.triggered.connect(lambda _checked=False, r=role: self._choose_line_color(r))
+            self.line_actions[role] = action
+        colors.addSeparator()
+        colors.addAction("Restore theme colors", self._reset_line_colors)
+        colors.aboutToShow.connect(self._show_line_colors)
         self._sync_view_menu()
 
         m_help = self.menuBar().addMenu("&Help")

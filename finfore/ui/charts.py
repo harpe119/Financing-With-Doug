@@ -519,7 +519,7 @@ def line(plot: pg.PlotWidget, x, y, color: str, width: float = 2.0,
     series of similar hue can still be told apart without relying on colour."""
     style = (Qt.PenStyle.DotLine if dashed == "dot" else
              Qt.PenStyle.DashLine if dashed else Qt.PenStyle.SolidLine)
-    pen = pg.mkPen(theme.live(color), width=width, style=style)
+    pen = pg.mkPen(theme.graph_color(color), width=width, style=style)
     return plot.plot(nums(x), nums(y), pen=pen, name=name)
 
 
@@ -537,9 +537,9 @@ def fan_parts(plot: pg.PlotWidget, x, pct: dict[int, np.ndarray], color: str,
     c_inner = pg.PlotDataItem(x, nums(pct[25]))
     c_inner2 = pg.PlotDataItem(x, nums(pct[75]))
     outer = pg.FillBetweenItem(c_outer, c_outer2,
-                               brush=pg.mkBrush(theme.qcolor(color, 34)))
+                               brush=pg.mkBrush(theme.graph_color(color, 34)))
     inner = pg.FillBetweenItem(c_inner, c_inner2,
-                               brush=pg.mkBrush(theme.qcolor(color, 62)))
+                               brush=pg.mkBrush(theme.graph_color(color, 62)))
     plot.addItem(outer)
     plot.addItem(inner)
     med = line(plot, x, pct[50], color, width=2.2, name=name)
@@ -867,9 +867,9 @@ def backtest_plot(plot: pg.PlotWidget, x, actual: np.ndarray,
     lo2 = pg.PlotDataItem(x, nums(pct[25]))
     hi2 = pg.PlotDataItem(x, nums(pct[75]))
     plot.addItem(pg.FillBetweenItem(lo, hi,
-                                    brush=pg.mkBrush(theme.qcolor(theme.BLUE, 34))))
+                                    brush=pg.mkBrush(theme.graph_color(theme.BLUE, 34))))
     plot.addItem(pg.FillBetweenItem(lo2, hi2,
-                                    brush=pg.mkBrush(theme.qcolor(theme.BLUE, 62))))
+                                    brush=pg.mkBrush(theme.graph_color(theme.BLUE, 62))))
     line(plot, x, pct[50], theme.BLUE, 1.6, "Predicted · middle outcome", dashed=True)
     line(plot, x, actual, theme.TEXT, 2.2, "What actually happened")
     zero_floor(plot)

@@ -197,6 +197,24 @@ def live(color):
     return getattr(_current, role) if role else color
 
 
+# Line colours are display preferences shared by charts and their legends.
+# Keep them independent of the theme colours used for buttons and warnings.
+GRAPH_LINES = {
+    "accent": "Net worth and savings", "blue": "Cash and projections",
+    "purple": "Investments", "red": "Debt", "amber": "Average-input projection",
+    "text": "Recorded outcomes", "goal_mint": "Fourth goal color",
+    "comparison": "Fifth goal color",
+}
+graph_overrides: dict[str, str] = {}
+
+
+def graph_color(default: str, alpha: int = 255) -> QColor:
+    role = _ROLE_OF.get(default.upper())
+    color = QColor(graph_overrides.get(role, live(default)))
+    color.setAlpha(alpha)
+    return color
+
+
 def live_stylesheet(sheet: str) -> str:
     """An inline stylesheet with every palette colour moved to the current palette."""
     import re
